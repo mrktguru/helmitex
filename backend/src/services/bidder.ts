@@ -256,6 +256,7 @@ export async function runBidder(campaignId: string, { dry = false } = {}): Promi
   // ночью (до 7:00) данных мало — по цене корзины не решаем, только защитные правки
   if (adj !== 0 && !stopLoss && hour < 7) { reasons.push('ночь: решения по цене корзины — с 7:00'); adj = 0; }
   let urgent = stopLoss; // защитные правки — без ожидания данных и лимита в сутки
+  let hourSwitch = false;
   let paceBrake = false; let revertTo: number | null = null; let revertM: number | null = null;
   let newBase = base * (1 + adj);
 
@@ -297,7 +298,7 @@ export async function runBidder(campaignId: string, { dry = false } = {}): Promi
   let m = 1;
   if (mods.hours) {
     const hm = hour < 7 ? 0.75 : hour >= 17 && hour < 23 ? 1.1 : 1;
-    if (st.lastHm != null && st.lastHm !== hm) urgent = true; // смена часового режима
+    if (st.lastHm != null && st.lastHm !== hm) { urgent = true; hourSwitch = true; } // смена часового режима
     st.lastHm = hm;
     if (hm !== 1) { m *= hm; reasons.push(`часы: ×${hm.toLocaleString('ru-RU')}`); }
   }
@@ -310,7 +311,8 @@ export async function runBidder(campaignId: string, { dry = false } = {}): Promi
     Object.assign(metrics, { dayBudget: round(dayBudget), spentToday: round(spentToday), pace: paceRatio && round(paceRatio, 2) });
     if (mods.pace && paceRatio != null) {
       if (paceRatio > 1.15) { m *= 0.9; urgent = true; paceBrake = true; reasons.push(`темп: потрачено ${fmt(spentToday)} ₽ при плане ${fmt(expected)} ₽ — притормаживаю`); }
-      else if (paceRatio < 0.8 && (r == null || r < 1)) { m *= 1.05; urgent = true; reasons.push(`темп: бюджет недотрачен (${fmt(paceRatio * 100)}% плана)`); }
+      // недотрата — не защитная правка: ждёт данных после изменения, паузы и входит в лимит изменений в сутки
+      else if (paceRatio < 0.8 && (r == null || r < 1)) { m *= 1.05; reasons.push(`темп: бюджет недотрачен (${fmt(paceRatio * 100)}% плана)`); }
     }
   }
   if (mods.stock) {
@@ -397,12 +399,19 @@ export async function runBidder(campaignId: string, { dry = false } = {}): Promi
   }
   if (Math.abs(target - curBid) >= minDelta && (urgent || (st.changes ?? 0) < L.maxChangesPerDay)) {
     const up = target > curBid;
+    // новое повышение — только после проверки отклика на прошлое (иначе проверка перезаписывается и ставка разгоняется лесенкой)
+    if (up && mods.elastic && st.pending && !hourSwitch) {
+      const left = Math.ceil((2 * 3600_000 - (now.getTime() - new Date(st.pending.at).getTime())) / 60_000);
+      reasons.push(`жду проверки отклика на прошлое повышение с ${fmt(st.pending.prevBid)} ₽ (ещё ${left} мин) — следующий шаг к ${fmt(target)} ₽ после неё`);
+      if (budgetAction) return done('BUDGET_UP', { from: budgetAction.from, to: budgetAction.to, applied: budgetAction.applied });
+      return done('HOLD', { from: curBid, to: curBid });
+    }
     if (up && freeze) { reasons.push('повышение заблокировано перестраховкой'); return done(budgetAction ? 'BUDGET_UP' : 'HOLD', budgetAction ? { from: budgetAction.from, to: budgetAction.to, applied: budgetAction.applied } : {}); }
     if (!dry) {
       if (!(await applyBid(campaignId, c, curBid, target, st, now, reasons))) return done('HOLD', { from: curBid, to: curBid });
       st.lastM = target / newBase;
       st.lastChangeAt = now.toISOString(); st.changes = (st.changes ?? 0) + 1;
-      if (up && mods.elastic) {
+      if (up && mods.elastic && !st.pending) {
         const hb = win(2);
         st.pending = { at: now.toISOString(), prevBid: curBid, prevBase: base, viewsBefore: hb.views, clicksBefore: hb.clicks, cartsBefore: hb.carts, prevM: m, shareBefore: demandShare(hour - 2, hour) };
       }
