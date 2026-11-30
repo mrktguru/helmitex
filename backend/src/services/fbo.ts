@@ -5,7 +5,7 @@ import { OzonRateLimitError, ozon, ozonCall, ozonGetFile, poll } from './ozon';
 import { uploadFile } from './s3';
 
 const MAX_BOXES = 30;            // /v1/cargoes/create: не больше 30 коробок
-const DRAFT_TTL_MS = 29 * 60_000; // черновик Ozon живёт 30 минут
+export const DRAFT_TTL_MS = 29 * 60_000; // черновик Ozon живёт 30 минут
 
 async function load(id: string) {
   const s = await prisma.fboShipment.findUnique({
@@ -54,7 +54,7 @@ function itemsBySku(s: Shipment) {
 // 1. Подбор и резерв квантов: по каждому типу — нужное количество, старые партии первыми (FEFO)
 export async function createShipment(
   userId: string, picks: { quantTypeId: string; count: number }[], comment?: string | null,
-  cluster?: { id: string; name: string } | null,
+  cluster?: { id: string; name: string } | null, batchId?: string | null,
 ) {
   return prisma.$transaction(async (tx) => {
     const quantIds: string[] = [];
@@ -85,7 +85,7 @@ export async function createShipment(
     return tx.fboShipment.create({
       data: {
         number, userId, comment: comment || null,
-        clusterId: cluster?.id ?? null, clusterName: cluster?.name ?? null,
+        clusterId: cluster?.id ?? null, clusterName: cluster?.name ?? null, batchId: batchId ?? null,
         cargoes: { create: quantIds.map((quantId, sort) => ({ quantId, sort })) },
       },
     });

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import clsx from 'clsx';
 import { api } from '../../api/client';
 import { btnPrimary, btnSecondary, fmtQty, inputCls } from './common';
@@ -12,6 +12,11 @@ const GRADE: Record<string, [string, string]> = {
   SURPLUS: ['bg-amber-50 text-amber-800', 'избыток'], WAS_POPULAR: ['bg-slate-100 text-slate-500', 'нет в наличии'],
   WAS_ACTUAL: ['bg-slate-100 text-slate-500', 'нет в наличии'], WAS_NO_SALES: ['bg-slate-100 text-slate-500', 'без продаж'],
 };
+
+const daysCls = (d: number | null) => d == null ? 'text-slate-400' : d < 10 ? 'text-red-600' : d < 21 ? 'text-amber-600' : 'text-emerald-700';
+const daysBg = (d: number | null) => d == null ? 'bg-slate-300' : d < 10 ? 'bg-red-500' : d < 21 ? 'bg-amber-500' : 'bg-emerald-500';
+// Коробки кластера по поставкам (как на сервере: по 30)
+const splitBoxes = (n: number) => { const r: number[] = []; for (let x = n; x > 0; x -= MAX_BOXES) r.push(Math.min(MAX_BOXES, x)); return r; };
 
 const COLLAPSE_KEY = 'fbo-plan-collapsed';
 function loadCollapsed(): Set<string> {
@@ -29,7 +34,8 @@ export default function FboPlan() {
   const [variant, setVariant] = useState<Record<string, string>>({});
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<any>(null);
+  const [only, setOnly] = useState<string | null>(null); // фильтр по кластеру из ленты ситуации
+  const navigate = useNavigate();
 
   async function load(refresh = false) {
     setLoading(true); setError('');
@@ -63,6 +69,26 @@ export default function FboPlan() {
   }
   const toggle = (id: string) => setCollapsed((c) => { const n = new Set(c); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
+  // Ситуация по кластерам: сумма по всем SKU — остаток Ozon, в пути, продажи, запас в днях, рекомендация и сколько положено
+  const situation = useMemo(() => {
+    const m = new Map<string, { id: string; name: string; stock: number; transit: number; ads: number; rec: number; picked: number; units: number }>();
+    for (const s of skus) {
+      const v = vOf(s);
+      for (const r of s.rows) {
+        const c = m.get(r.clusterId) ?? { id: r.clusterId, name: r.clusterName, stock: 0, transit: 0, ads: 0, rec: 0, picked: 0, units: 0 };
+        c.stock += r.stock; c.transit += r.transit; c.ads += r.ads; c.rec += recommend(s, r);
+        const q = get(s, r); c.picked += q; c.units += q * (v?.units ?? 0);
+        m.set(r.clusterId, c);
+      }
+    }
+    return [...m.values()].filter((c) => c.ads > 0.04 || c.stock > 0 || c.transit > 0).map((c) => ({
+      ...c,
+      days: c.ads > 0.04 ? Math.round((c.stock + c.transit) / c.ads) : null,
+      after: c.ads > 0.04 ? Math.round((c.stock + c.transit + c.units) / c.ads) : null,
+    })).sort((a, b) => (a.days ?? 1e9) - (b.days ?? 1e9) || b.ads - a.ads);
+  }, [skus, qty, variant, h, src]);
+  const sitOf = (id: string) => situation.find((c) => c.id === id);
+
   // Корзина: по кластерам, нехватка квантов по вариантам
   const cart = useMemo(() => {
     const groups = new Map<string, { name: string; lines: { s: any; v: any; q: number }[]; boxes: number }>();
@@ -89,16 +115,15 @@ export default function FboPlan() {
     };
   }, [skus, qty, variant]);
 
+  // Отправка: поставки по кластерам, черновики Ozon создаются в фоне → сразу к выбору слотов
   async function create() {
-    setBusy(true); setError(''); setResult(null);
+    setBusy(true); setError('');
     try {
       const items = cart.list.flatMap((g) => g.lines.map((l) => ({ clusterId: g.id, clusterName: g.name, quantTypeId: l.v.id, count: l.q })));
       const r = await api.createFboPlan(items);
-      setResult(r);
       setQty(new Map());
-      await load();
-    } catch (e: any) { setError(e.message); }
-    setBusy(false);
+      navigate(`/stock/fbo/batch/${r.batchId}`, { state: { failed: r.failed } });
+    } catch (e: any) { setError(e.message); setBusy(false); }
   }
 
   if (!data && loading) return <p className="text-slate-500 p-4">Загружаю потребность из Ozon…</p>;
@@ -106,6 +131,37 @@ export default function FboPlan() {
 
   return (
     <div className="space-y-3">
+      {situation.length > 0 && (
+        <div>
+          <div className="flex flex-wrap items-baseline gap-x-2 mb-1.5 px-0.5">
+            <b className="text-sm">Ситуация по кластерам</b>
+            <span className="text-xs text-slate-500">все SKU · остаток на складах Ozon, в пути, продажи · нажмите, чтобы оставить только этот кластер</span>
+            {only && <button onClick={() => setOnly(null)} className="text-xs text-brand-700 hover:underline">показать все</button>}
+          </div>
+          <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
+            {situation.map((c) => (
+              <button key={c.id} onClick={() => setOnly(only === c.id ? null : c.id)}
+                className={clsx('flex-none w-[150px] text-left bg-white border rounded-xl p-2.5 space-y-1', only === c.id ? 'border-brand-500 ring-2 ring-brand-500' : 'border-slate-200 hover:border-slate-300', only && only !== c.id && 'opacity-50')}>
+                <div className="text-[12.5px] font-semibold truncate" title={c.name}>{c.name}</div>
+                <div className="flex items-baseline gap-1">
+                  <span className={clsx('text-2xl font-bold tabular-nums', daysCls(c.days))}>{c.days == null ? '—' : Math.min(c.days, 999)}</span>
+                  <span className="text-[11px] text-slate-500">дн. запаса</span>
+                </div>
+                <div className="h-1.5 rounded bg-slate-100 overflow-hidden"><i className={clsx('block h-full', daysBg(c.days))} style={{ width: `${Math.min(100, ((c.days ?? 0) / 60) * 100)}%` }} /></div>
+                <div className="text-[11.5px] tabular-nums leading-snug space-y-px">
+                  <div className="flex"><span className="flex-1 text-slate-500">на Ozon</span><b>{fmtQty(c.stock, 0)}</b></div>
+                  <div className="flex"><span className="flex-1 text-slate-500">в пути</span><b className={c.transit ? 'text-sky-700' : 'text-slate-300'}>{c.transit ? fmtQty(c.transit, 0) : '—'}</b></div>
+                  <div className="flex"><span className="flex-1 text-slate-500">продаж/день</span><b>{fmtQty(c.ads, 1)}</b></div>
+                </div>
+                <div className="border-t border-slate-100 pt-1 flex items-center text-[12px] tabular-nums">
+                  <span className="flex-1 text-slate-500">реком. {c.rec} кв.</span>
+                  {c.picked ? <b className="text-brand-700">{c.picked} кв.</b> : <span className="text-slate-300">0</span>}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-3 bg-white border border-slate-200 rounded-xl px-4 py-3">
         <span className="text-sm text-slate-500">Запас на</span>
         <div className="inline-flex border border-slate-200 rounded-lg overflow-hidden">
@@ -126,13 +182,6 @@ export default function FboPlan() {
         <button disabled={loading} onClick={() => load(true)} className={btnSecondary}>{loading ? 'Обновляю…' : 'Обновить из Ozon'}</button>
       </div>
 
-      {result && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3 text-sm space-y-1">
-          {result.created.length > 0 && <div>Создано поставок: {result.created.map((c: any) => <Link key={c.id} to={`/stock/fbo/${c.id}`} className="font-mono text-brand-700 hover:underline mr-3">{c.number} · {c.clusterName} · {c.boxes} кор.</Link>)}</div>}
-          {result.failed.length > 0 && <div className="text-red-700">Не создано: {result.failed.map((f: any) => `${f.clusterName} — ${f.error}`).join('; ')}</div>}
-          <div className="text-slate-600">Откройте поставку, чтобы создать черновик в Ozon и выбрать слот — кластер уже выбран.</div>
-        </div>
-      )}
       {error && <p className="text-sm text-red-600">{error}</p>}
 
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] gap-4 items-start">
@@ -177,14 +226,16 @@ export default function FboPlan() {
                             <th className="px-4 py-2 font-medium">Кластер</th>
                             <th className="px-3 py-2 font-medium">Запас, дн.</th>
                             <th className="px-3 py-2 font-medium text-right">Продаж/день</th>
-                            <th className="px-3 py-2 font-medium text-right">Остаток Ozon</th>
+                            <th className="px-3 py-2 font-medium text-right">На Ozon, шт</th>
+                            <th className="px-3 py-2 font-medium text-right">В пути, шт</th>
                             <th className="px-3 py-2 font-medium text-right">Ozon советует</th>
                             <th className="px-3 py-2 font-medium text-right">Рекоменд.</th>
-                            <th className="px-4 py-2 font-medium text-right">Квантов</th>
+                            <th className="px-3 py-2 font-medium text-right">Квантов</th>
+                            <th className="px-4 py-2 font-medium text-right" title="Запас в днях после этой поставки (остаток + в пути + поставка)">После, дн.</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {s.rows.map((r: any) => {
+                          {s.rows.filter((r: any) => !only || r.clusterId === only).map((r: any) => {
                             const k = key(s, r);
                             const q = get(s, r);
                             const rec = recommend(s, r);
@@ -192,6 +243,7 @@ export default function FboPlan() {
                             const w = Math.min(100, (r.idc / 90) * 100);
                             const col = !sells ? 'bg-slate-300' : r.idc < 14 ? 'bg-red-500' : r.idc < 28 ? 'bg-amber-500' : 'bg-emerald-500';
                             const g = GRADE[r.grade];
+                            const after = sells ? Math.round((r.stock + r.transit + q * (v?.units ?? 0)) / r.ads) : null;
                             return (
                               <tr key={k} className={clsx('border-b border-slate-100 last:border-0', q > 0 && 'bg-brand-50/50')}>
                                 <td className="px-4 py-1.5">
@@ -208,7 +260,8 @@ export default function FboPlan() {
                                   </div>
                                 </td>
                                 <td className="px-3 py-1.5 text-right">{fmtQty(r.ads, 1)}</td>
-                                <td className="px-3 py-1.5 text-right">{fmtQty(r.stock, 0)}{r.transit > 0 && <span className="text-xs text-slate-400"> +{fmtQty(r.transit, 0)}</span>}</td>
+                                <td className="px-3 py-1.5 text-right font-medium">{fmtQty(r.stock, 0)}</td>
+                                <td className={clsx('px-3 py-1.5 text-right', r.transit > 0 ? 'text-sky-700' : 'text-slate-300')}>{r.transit > 0 ? fmtQty(r.transit, 0) : '—'}</td>
                                 <td className="px-3 py-1.5 text-right text-slate-500">{r.rec != null ? `${fmtQty(r.rec, 0)} шт` : '—'}</td>
                                 <td className="px-3 py-1.5 text-right">
                                   {rec > 0 ? (
@@ -217,7 +270,7 @@ export default function FboPlan() {
                                     </button>
                                   ) : <span className="text-slate-300">0</span>}
                                 </td>
-                                <td className="px-4 py-1.5 text-right">
+                                <td className="px-3 py-1.5 text-right">
                                   <span className="inline-flex items-center border border-slate-200 rounded-lg overflow-hidden bg-white">
                                     <button onClick={() => set(k, Math.max(0, q - 1))} className="w-7 py-1 text-slate-500 hover:bg-slate-50" aria-label="Меньше">−</button>
                                     <input value={q || ''} placeholder="0" inputMode="numeric"
@@ -226,6 +279,7 @@ export default function FboPlan() {
                                     <button onClick={() => set(k, q + 1)} className="w-7 py-1 text-slate-500 hover:bg-slate-50" aria-label="Больше">+</button>
                                   </span>
                                 </td>
+                                <td className={clsx('px-4 py-1.5 text-right font-semibold', sells && q ? daysCls(after) : 'text-slate-300')}>{sells && q ? Math.min(after!, 999) : '—'}</td>
                               </tr>
                             );
                           })}
@@ -248,7 +302,11 @@ export default function FboPlan() {
           <div className="tabular-nums"><span className="text-2xl font-bold">{cart.boxes}</span> <span className="text-sm text-slate-500">коробок · {cart.supplies} поставок · {cart.list.length} кластеров</span></div>
           {cart.list.length === 0 ? <p className="text-sm text-slate-500">Пусто. Укажите количество квантов или нажмите «Рекоменд.» в нужных строках.</p> : cart.list.map((g) => (
             <div key={g.id} className="border-t border-slate-100 pt-2 space-y-0.5">
-              <div className="flex justify-between text-sm"><b>{g.name}</b><span className="tabular-nums">{g.boxes} кор.{g.boxes > MAX_BOXES && ` · ${Math.ceil(g.boxes / MAX_BOXES)} пост.`}</span></div>
+              <div className="flex justify-between text-sm"><b>{g.name}</b><span className="tabular-nums">{g.boxes} кор.</span></div>
+              <div className="text-xs text-slate-500">
+                {sitOf(g.id)?.after != null && <>запас станет <b className={daysCls(sitOf(g.id)!.after)}>{sitOf(g.id)!.after} дн.</b></>}
+                {g.boxes > MAX_BOXES && <> · {Math.ceil(g.boxes / MAX_BOXES)} поставки: {splitBoxes(g.boxes).join(' + ')}</>}
+              </div>
               {g.lines.map((l) => <div key={l.v.id} className="flex justify-between text-xs text-slate-500"><span className="truncate pr-2">{l.s.name}</span><span className="tabular-nums">{l.q} кв.</span></div>)}
             </div>
           ))}
@@ -262,9 +320,9 @@ export default function FboPlan() {
             </div>
           )}
           <button disabled={busy || !cart.boxes || cart.shortage.length > 0} onClick={create} className={clsx(btnPrimary, 'w-full')}>
-            {busy ? 'Создаю…' : cart.boxes ? `Создать ${cart.supplies} ${cart.supplies === 1 ? 'поставку' : 'поставок'}` : 'Создать поставки'}
+            {busy ? 'Резервирую кванты…' : 'Выбрать слоты →'}
           </button>
-          <p className="text-xs text-slate-500">Кванты резервируются (старые партии первыми), в каждой поставке уже выбран кластер. Больше 30 коробок в кластер — делится на несколько поставок.</p>
+          <p className="text-xs text-slate-500">Кванты резервируются (старые партии первыми), по каждому кластеру сразу создаётся черновик Ozon — на следующем шаге выбираете слоты для всех кластеров. После брони грузоместа и стикеры готовятся автоматически.</p>
         </aside>
       </div>
     </div>

@@ -12,8 +12,9 @@ export interface Place {
 }
 
 // Выбор схемы поставки, кластера и пункта отгрузки (для кросс-докинга)
-export default function OzonPlacePicker({ initial, onSave, saveLabel, busy }: {
-  initial?: Partial<Place> | null; onSave: (p: Place) => void | Promise<void>; saveLabel: string; busy?: boolean;
+// noCluster — только схема и пункт отгрузки (кластеры у отправки свои у каждой поставки)
+export default function OzonPlacePicker({ initial, onSave, saveLabel, busy, noCluster }: {
+  initial?: Partial<Place> | null; onSave: (p: Place) => void | Promise<void>; saveLabel: string; busy?: boolean; noCluster?: boolean;
 }) {
   const [p, setP] = useState<Place>({
     supplyType: initial?.supplyType ?? 'CROSSDOCK', clusterId: initial?.clusterId ?? null, clusterName: initial?.clusterName ?? null,
@@ -41,7 +42,7 @@ export default function OzonPlacePicker({ initial, onSave, saveLabel, busy }: {
     } catch (e: any) { setError(e.message); }
   }
 
-  const ready = p.clusterId && (p.supplyType === 'DIRECT' || p.dropOffWarehouseId);
+  const ready = (noCluster || p.clusterId) && (p.supplyType === 'DIRECT' || p.dropOffWarehouseId);
 
   return (
     <div className="space-y-3">
@@ -52,13 +53,13 @@ export default function OzonPlacePicker({ initial, onSave, saveLabel, busy }: {
             <option value="DIRECT">Прямая (на склад Ozon)</option>
           </select>
         </label>
-        <label className="flex flex-col gap-1 text-xs text-slate-500">Кластер размещения
+        {!noCluster && <label className="flex flex-col gap-1 text-xs text-slate-500">Кластер размещения
           <select value={p.clusterId ?? ''} onChange={(e) => setP({ ...p, clusterId: e.target.value || null, clusterName: clusters.find((c) => c.id === e.target.value)?.name ?? null })} className={inputCls}>
             <option value="">— выберите —</option>
             {clusters.filter((c) => c.country === 'Россия').map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             <optgroup label="СНГ">{clusters.filter((c) => c.country !== 'Россия').map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</optgroup>
           </select>
-        </label>
+        </label>}
         {p.supplyType === 'CROSSDOCK' && (
           <div className="flex flex-col gap-1 text-xs text-slate-500">Пункт отгрузки
             {p.dropOffWarehouseId ? (

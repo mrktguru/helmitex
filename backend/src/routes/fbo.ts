@@ -8,6 +8,7 @@ import {
 } from '../services/ozon';
 import { book, cancelShipment, createOzonDraft, createShipment, getTimeslots, makeLabels, setCargoes, ship, syncAllShipments, syncShipment, syncSkus, trimToOzon } from '../services/fbo';
 import { downloadFile } from '../services/s3';
+import { batchLabels, bookBatch, createBatch, getBatch, prepareAfterBook, requeueDrafts, resumeAuto, setPlace } from '../services/fboBatch';
 import { fileName, itemsToken, setShareText, translit } from '../services/share';
 
 const plural = (n: number, one: string, few: string, many: string) =>
@@ -151,7 +152,7 @@ router.post('/ozon/sync-skus', h(async (_req, res) => { res.json(await syncSkus(
 // Потребность Ozon по кластерам (кэш 10 мин, ?refresh=1 — заново)
 router.get('/fbo/demand', h(async (req, res) => { res.json(await getDemand(req.query.refresh === '1')); }));
 
-// Поставки из плана: по одной на кластер, большие делятся по 30 коробок
+// Отправка из плана: поставки по кластерам (по 30 коробок), черновики Ozon создаются в фоне
 router.post('/fbo/plan', h(async (req, res) => {
   const parsed = z.object({
     items: z.array(z.object({
@@ -160,43 +161,65 @@ router.post('/fbo/plan', h(async (req, res) => {
     })).min(1).max(500),
   }).safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.flatten() }); return; }
-  const byCluster = new Map<string, { name: string; picks: { quantTypeId: string; count: number }[] }>();
-  for (const it of parsed.data.items) {
-    const g = byCluster.get(it.clusterId) ?? { name: it.clusterName, picks: [] };
-    g.picks.push({ quantTypeId: it.quantTypeId, count: it.count });
-    byCluster.set(it.clusterId, g);
-  }
-  const created: { id: string; number: string; clusterName: string; boxes: number }[] = [];
-  const failed: { clusterName: string; error: string }[] = [];
-  for (const [clusterId, g] of byCluster) {
-    // Делим состав на поставки по 30 коробок
-    const queue = g.picks.map((p) => ({ ...p }));
-    while (queue.some((p) => p.count > 0)) {
-      let room = 30;
-      const chunk: { quantTypeId: string; count: number }[] = [];
-      for (const p of queue) {
-        if (!room || !p.count) continue;
-        const take = Math.min(room, p.count);
-        chunk.push({ quantTypeId: p.quantTypeId, count: take });
-        p.count -= take; room -= take;
-      }
-      try {
-        const s = await createShipment(req.user!.id, chunk, 'Из плана по потребности Ozon', { id: clusterId, name: g.name });
-        created.push({ id: s.id, number: s.number, clusterName: g.name, boxes: 30 - room });
-      } catch (e) {
-        failed.push({ clusterName: g.name, error: (e as Error).message });
-        break;
-      }
-    }
-  }
-  res.status(created.length ? 201 : 400).json({ created, failed, ...(created.length ? {} : { error: failed.map((f) => `${f.clusterName}: ${f.error}`).join('; ') }) });
+  res.status(201).json(await createBatch(req.user!.id, parsed.data.items));
 }));
+
+// ───────────── Отправки ─────────────
+
+router.get('/fbo/batches/:id', h(async (req, res) => { res.json(await getBatch(req.params.id)); }));
+
+router.post('/fbo/batches/:id/drafts', h(async (req, res) => {
+  const ids = Array.isArray(req.body?.shipmentIds) ? req.body.shipmentIds.map(String) : undefined;
+  await requeueDrafts(req.params.id, ids);
+  res.json(await getBatch(req.params.id));
+}));
+
+router.put('/fbo/batches/:id/place', h(async (req, res) => {
+  const parsed = z.object({
+    supplyType: z.enum(['CROSSDOCK', 'DIRECT']),
+    dropOffWarehouseId: z.string().nullable(), dropOffName: z.string().nullable(), dropOffType: z.string().nullable(),
+  }).safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.flatten() }); return; }
+  if (parsed.data.supplyType === 'CROSSDOCK' && !parsed.data.dropOffWarehouseId) throw new StockError('Для кросс-докинга выберите пункт отгрузки');
+  await setPlace(req.params.id, parsed.data);
+  res.json(await getBatch(req.params.id));
+}));
+
+router.post('/fbo/batches/:id/book', h(async (req, res) => {
+  const parsed = z.object({
+    items: z.array(z.object({
+      shipmentId: z.string().uuid(), from: z.string().min(10), to: z.string().min(10),
+      storageWarehouseId: z.string().nullable().optional(), storageName: z.string().nullable().optional(),
+    })).min(1).max(100),
+  }).safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.flatten() }); return; }
+  await bookBatch(req.params.id, parsed.data.items);
+  res.json(await getBatch(req.params.id));
+}));
+
+// Все стикеры отправки одним PDF: поставки по порядку слотов, перед каждой — страница-разделитель
+router.get('/fbo/batches/:id/labels.pdf', h(async (req, res) => {
+  const { pdf, batch, shipments, boxes } = await batchLabels(req.params.id);
+  setShareText(res, [
+    `**Отправка Ozon FBO ${batch.number}**`,
+    ...shipments.map((s) => {
+      const m = s.timeslotFrom?.match(/^\d{4}-(\d{2})-(\d{2})T(\d{2}:\d{2})/);
+      return `${s.clusterName ?? '—'}: ${m ? `${m[2]}.${m[1]} ${m[3]}` : '—'} · ${s._count.cargoes} ${plural(s._count.cargoes, 'коробка', 'коробки', 'коробок')}`;
+    }),
+  ]);
+  const name = fileName(['OZON_FBO', translit(batch.number), `${shipments.length}SUP`, `${boxes}BOX`]);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(name)}`);
+  res.end(pdf);
+}));
+
+router.post('/fbo/:id/auto', h(async (req, res) => { await resumeAuto(req.params.id); res.json(await full(req.params.id)); }));
 
 router.get('/fbo', h(async (req, res) => {
   const list = await prisma.fboShipment.findMany({
     where: req.query.active === '1' ? { status: { notIn: ['CANCELLED', 'COMPLETED'] } } : {},
     orderBy: { createdAt: 'desc' }, take: 200,
-    include: { user: { select: { email: true } }, cargoes: { include: { quant: { select: { units: true } } } } },
+    include: { user: { select: { email: true } }, batch: { select: { id: true, number: true } }, cargoes: { include: { quant: { select: { units: true } } } } },
   });
   res.json(list.map(({ cargoes, ...s }) => ({
     ...s, boxes: cargoes.length, units: cargoes.reduce((t, c) => t + c.quant.units, 0),
@@ -244,13 +267,18 @@ router.post('/fbo/:id/book', h(async (req, res) => {
   }).safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.flatten() }); return; }
   await book(req.params.id, parsed.data);
+  await prepareAfterBook(req.params.id); // грузоместа и стикеры — автоматически
   res.json(await full(req.params.id));
 }));
 
 router.post('/fbo/:id/cargoes', h(async (req, res) => { await setCargoes(req.params.id); res.json(await full(req.params.id)); }));
 router.post('/fbo/:id/labels', h(async (req, res) => { await makeLabels(req.params.id); res.json(await full(req.params.id)); }));
 router.post('/fbo/:id/ship', h(async (req, res) => { await ship(req.params.id, req.user!.id); res.json(await full(req.params.id)); }));
-router.post('/fbo/:id/trim', h(async (req, res) => { await trimToOzon(req.params.id); res.json(await full(req.params.id)); }));
+router.post('/fbo/:id/trim', h(async (req, res) => {
+  const s = await trimToOzon(req.params.id);
+  if (s.batchId) await requeueDrafts(s.batchId, [s.id]); // в отправке — черновик заново сразу
+  res.json(await full(req.params.id));
+}));
 router.post('/fbo/:id/cancel', h(async (req, res) => { await cancelShipment(req.params.id); res.json(await full(req.params.id)); }));
 router.post('/fbo/:id/sync', h(async (req, res) => { await syncShipment(req.params.id); res.json(await full(req.params.id)); }));
 

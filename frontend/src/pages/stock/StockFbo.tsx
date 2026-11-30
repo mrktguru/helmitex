@@ -28,6 +28,13 @@ export default function StockFbo() {
     try { setS(await api.getFbo(id!)); } catch (e: any) { setError(e.message); }
   }
   useEffect(() => { load(); api.getOzonSettings().then((x) => setDefaults(x.defaults)); }, [id]);
+  // Автопилот (черновик / бронь → грузоместа → стикеры) работает на сервере — следим каждые 3 с
+  const autoOn = !!(s?.autoPrepare || s?.autoDraft);
+  useEffect(() => {
+    if (!autoOn) return;
+    const t = window.setInterval(load, 3000);
+    return () => window.clearInterval(t);
+  }, [autoOn, id]);
 
   async function run(name: string, fn: () => Promise<any>) {
     setBusy(name); setError('');
@@ -113,6 +120,18 @@ export default function StockFbo() {
         </div>
       )}
 
+      {s.batchId && (
+        <p className="text-sm text-slate-600">Часть отправки — <Link to={`/stock/fbo/batch/${s.batchId}`} className="text-brand-700 hover:underline">все поставки отправки, слоты и общий PDF стикеров →</Link></p>
+      )}
+      {autoOn && !cancelled && (
+        <div className="text-sm text-brand-800 bg-brand-50 border border-brand-200 rounded-lg px-3 py-2">
+          Автопилот: {s.autoDraft ? 'создаю черновик в Ozon…' : ({ DRAFT: 'создаю черновик…', OZON_DRAFT: 'бронирую слот…', BOOKED: 'передаю грузоместа…', CARGOES_SET: 'получаю стикеры…' } as Record<string, string>)[s.status] ?? 'работаю…'}
+          {s.autoTries > 0 && <span className="text-amber-700"> · повтор {s.autoTries}</span>}
+        </div>
+      )}
+      {s.lastError && !cancelled && !autoOn && ['BOOKED', 'CARGOES_SET'].includes(s.status) && (
+        <button disabled={!!busy} onClick={() => run('auto', () => api.fboAuto(id!))} className={btnPrimary}>Повторить автоматически: грузоместа и стикеры</button>
+      )}
       {s.lastError && !cancelled && (
         <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">Последняя ошибка: {s.lastError}</div>
       )}
@@ -241,7 +260,7 @@ export default function StockFbo() {
                 }
               })}
               className={btnPrimary}>
-              {busy === 'book' ? 'Создаю заявку в Ozon…' : slot ? `Создать заявку на ${dayLabel(slot.from)} ${hm(slot.from)}` : 'Выберите слот'}
+              {busy === 'book' ? 'Создаю заявку в Ozon…' : slot ? `Забронировать ${dayLabel(slot.from)} ${hm(slot.from)} и подготовить стикеры` : 'Выберите слот'}
             </button>
           </div>
         </div>

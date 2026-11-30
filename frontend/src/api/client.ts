@@ -303,6 +303,13 @@ export const api = {
   fboAction: (id: string, action: 'cargoes' | 'labels' | 'ship' | 'cancel' | 'sync' | 'trim') =>
     request<any>(`/stock/fbo/${id}/${action}`, { method: 'POST' }),
   fboLog: (id: string) => request<any[]>(`/stock/fbo/${id}/log`),
+  fboAuto: (id: string) => request<any>(`/stock/fbo/${id}/auto`, { method: 'POST' }),
+  getFboBatch: (id: string) => request<any>(`/stock/fbo/batches/${id}`),
+  fboBatchDrafts: (id: string, shipmentIds?: string[]) =>
+    request<any>(`/stock/fbo/batches/${id}/drafts`, { method: 'POST', body: JSON.stringify({ shipmentIds }) }),
+  fboBatchPlace: (id: string, place: any) => request<any>(`/stock/fbo/batches/${id}/place`, { method: 'PUT', body: JSON.stringify(place) }),
+  fboBatchBook: (id: string, items: { shipmentId: string; from: string; to: string; storageWarehouseId?: string | null; storageName?: string | null }[]) =>
+    request<any>(`/stock/fbo/batches/${id}/book`, { method: 'POST', body: JSON.stringify({ items }) }),
   saveQuantType: (id: string | null, data: any) =>
     request<any>(id ? `/stock/quant-types/${id}` : '/stock/quant-types', { method: id ? 'PUT' : 'POST', body: JSON.stringify(data) }),
   assembleQuants: (data: any) => request<any>('/stock/quant-docs', { method: 'POST', body: JSON.stringify(data) }),

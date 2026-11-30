@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import clsx from 'clsx';
 import { api } from '../../api/client';
@@ -34,6 +34,26 @@ export default function StockFboList() {
     await load();
     setSyncing(false);
   }
+
+  // Список: фильтры и группировка по дню отгрузки
+  const [filter, setFilter] = useState<'active' | 'ready' | 'action' | 'all'>('active');
+  const [showManual, setShowManual] = useState(false);
+  const isActive = (s: any) => !['CANCELLED', 'COMPLETED', 'SHIPPED'].includes(s.status);
+  const needsAction = (s: any) => isActive(s) && !s.autoPrepare && !s.autoDraft && (!!s.lastError || ['DRAFT', 'OZON_DRAFT'].includes(s.status));
+  const pass: Record<string, (s: any) => boolean> = {
+    active: isActive, ready: (s) => s.status === 'LABELS_READY', action: needsAction, all: () => true,
+  };
+  const counts2: Record<string, number> = Object.fromEntries(Object.entries(pass).map(([k, f]) => [k, k === 'all' ? 0 : (list ?? []).filter(f).length]));
+  const shown = (list ?? []).filter(pass[filter]);
+  const dayOf = (s: any) => s.timeslotFrom
+    ? new Date(s.timeslotFrom.slice(0, 10) + 'T12:00:00').toLocaleDateString('ru-RU', { weekday: 'short', day: '2-digit', month: '2-digit' })
+    : isActive(s) ? 'Без слота' : `Создана ${fmtDate(s.createdAt)}`;
+  const sorted = [...shown].sort((x, y) => (filter === 'all' || filter === 'active'
+    ? (x.timeslotFrom ?? '9').localeCompare(y.timeslotFrom ?? '9') : 0) || y.createdAt.localeCompare(x.createdAt));
+  if (filter === 'all') sorted.sort((x, y) => (y.timeslotFrom ?? y.createdAt).localeCompare(x.timeslotFrom ?? x.createdAt));
+  const byDay: [string, any[]][] = [];
+  for (const s of sorted) { const d = dayOf(s); const last = byDay[byDay.length - 1]; if (last && last[0] === d) last[1].push(s); else byDay.push([d, [s]]); }
+  const FILTERS: ['active' | 'ready' | 'action' | 'all', string][] = [['active', 'Активные'], ['ready', 'Ждут отгрузки'], ['action', 'Требуют действия'], ['all', 'Все']];
 
   const total = Object.values(counts).reduce((s, v) => s + (Number(v) || 0), 0);
 
@@ -74,7 +94,18 @@ export default function StockFboList() {
         <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">Ozon API не настроен на сервере (OZON_CLIENT_ID / OZON_API_KEY).</p>
       )}
 
-      <div className="bg-white rounded-xl border p-4 space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        {FILTERS.map(([k, l]) => (
+          <button key={k} onClick={() => setFilter(k)}
+            className={clsx('px-3 py-1 rounded-full text-[13px] font-semibold border', filter === k ? 'bg-brand-600 text-white border-brand-600' : k === 'action' && counts2.action ? 'border-red-300 text-red-700 bg-white' : 'border-slate-300 text-slate-700 bg-white')}>
+            {l}{counts2[k] ? <span className="opacity-70"> · {counts2[k]}</span> : null}
+          </button>
+        ))}
+        <div className="flex-1" />
+        <button disabled={syncing} onClick={refresh} className={btnSecondary}>{syncing ? 'Обновляю из Ozon…' : 'Обновить статусы из Ozon'}</button>
+        <button onClick={() => setShowManual((v) => !v)} className={btnSecondary}>{showManual ? 'Скрыть ручную' : '+ Поставка вручную'}</button>
+      </div>
+      {showManual && <div className="bg-white rounded-xl border p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold">Новая поставка вручную</h3>
           <div className="text-sm text-slate-600">
@@ -134,39 +165,53 @@ export default function StockFboList() {
           </>
         )}
         {error && <p className="text-sm text-red-600">{error}</p>}
-      </div>
+      </div>}
 
       <div className="bg-white rounded-xl border overflow-x-auto">
-        {!list ? <p className="p-6 text-slate-500">Загрузка…</p> : list.length === 0 ? <p className="p-6 text-slate-500">Поставок пока нет.</p> : (
+        {!list ? <p className="p-6 text-slate-500">Загрузка…</p> : shown.length === 0 ? <p className="p-6 text-slate-500">Поставок нет.</p> : (
           <table className="w-full text-sm tabular-nums">
             <thead>
               <tr className="text-left text-xs uppercase tracking-wide text-slate-500 border-b">
                 <th className="px-3 py-2 font-medium">Поставка</th>
-                <th className="px-3 py-2 font-medium">Заявка Ozon</th>
                 <th className="px-3 py-2 font-medium">Куда</th>
-                <th className="px-3 py-2 font-medium">Слот</th>
+                <th className="px-3 py-2 font-medium">Время</th>
                 <th className="px-3 py-2 font-medium text-right">Коробок / ед.</th>
                 <th className="px-3 py-2 font-medium">Статус</th>
-                <th className="px-3 py-2 font-medium">Ozon</th>
+                <th className="px-3 py-2 font-medium">Заявка Ozon</th>
               </tr>
             </thead>
             <tbody>
-              {list.map((s) => (
-                <tr key={s.id} onClick={() => navigate(`/stock/fbo/${s.id}`)} className="border-b last:border-0 cursor-pointer hover:bg-brand-50/40">
-                  <td className="px-3 py-2"><span className="font-mono text-xs">{s.number}</span><div className="text-xs text-slate-400">{fmtDate(s.createdAt)}</div></td>
-                  <td className="px-3 py-2 font-mono text-xs">{s.ozonOrderNumber ?? '—'}</td>
-                  <td className="px-3 py-2">{s.clusterName ?? '—'}{s.dropOffName && <div className="text-xs text-slate-500">через {s.dropOffName}</div>}</td>
-                  <td className="px-3 py-2 whitespace-nowrap">{s.timeslotFrom ? `${s.timeslotFrom.slice(8, 10)}.${s.timeslotFrom.slice(5, 7)} ${s.timeslotFrom.slice(11, 16)}` : '—'}</td>
-                  <td className="px-3 py-2 text-right">{s.boxes} / {s.units}</td>
-                  <td className="px-3 py-2"><span className={clsx('text-xs font-medium px-2 py-0.5 rounded-full', FBO_STATUS[s.status].cls)}>{FBO_STATUS[s.status].label}</span></td>
-                  <td className="px-3 py-2 text-slate-600">{s.ozonStateLabel ?? '—'}{s.lastError && <span className="text-red-600" title={s.lastError}> ⚠</span>}</td>
-                </tr>
+              {byDay.map(([day, rows]) => (
+                <Fragment key={day}>
+                  <tr className="bg-slate-50 border-b">
+                    <td colSpan={6} className="px-3 py-1.5">
+                      <b className="text-xs uppercase tracking-wider text-slate-600">{day}</b>
+                      <span className="text-xs text-slate-500"> · {rows.reduce((t, s) => t + s.boxes, 0)} кор.</span>
+                    </td>
+                  </tr>
+                  {rows.map((s) => (
+                    <tr key={s.id} onClick={() => navigate(`/stock/fbo/${s.id}`)} className="border-b last:border-0 cursor-pointer hover:bg-brand-50/40">
+                      <td className="px-3 py-2">
+                        <span className="font-mono text-xs">{s.number}</span>
+                        {s.batch && <Link to={`/stock/fbo/batch/${s.batch.id}`} onClick={(e) => e.stopPropagation()} className="block text-xs text-brand-700 hover:underline">отправка {s.batch.number}</Link>}
+                      </td>
+                      <td className="px-3 py-2">{s.clusterName ?? '—'}{s.dropOffName && <div className="text-xs text-slate-500">через {s.dropOffName}</div>}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">{s.timeslotFrom ? s.timeslotFrom.slice(11, 16) : '—'}</td>
+                      <td className="px-3 py-2 text-right">{s.boxes} / {s.units}</td>
+                      <td className="px-3 py-2">
+                        <span className={clsx('text-xs font-medium px-2 py-0.5 rounded-full', FBO_STATUS[s.status].cls)}>{FBO_STATUS[s.status].label}</span>
+                        {(s.autoPrepare || s.autoDraft) && <span className="ml-1.5 text-xs text-brand-700">автопилот…</span>}
+                        {needsAction(s) && <div className="text-xs text-red-600 truncate max-w-[260px]" title={s.lastError ?? ''}>{s.lastError ?? 'нужен слот'}</div>}
+                      </td>
+                      <td className="px-3 py-2 text-slate-600"><span className="font-mono text-xs">{s.ozonOrderNumber ?? '—'}</span>{s.ozonStateLabel && <div className="text-xs">{s.ozonStateLabel}</div>}</td>
+                    </tr>
+                  ))}
+                </Fragment>
               ))}
             </tbody>
           </table>
         )}
       </div>
-      <button disabled={syncing} onClick={refresh} className={btnSecondary}>{syncing ? 'Обновляю из Ozon…' : 'Обновить статусы из Ozon'}</button>
       </>}
     </div>
   );

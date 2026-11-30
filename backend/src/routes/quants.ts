@@ -196,7 +196,9 @@ router.get('/quant-docs/:id/cz.pdf', async (req: AuthRequest, res: Response): Pr
 
 // GET /api/stock/quant-labels.pdf?docId=… | ?ids=a,b — этикетки квантов
 router.get('/quant-labels.pdf', async (req: AuthRequest, res: Response): Promise<void> => {
-  const where = req.query.docId
+  const where: Prisma.QuantWhereInput = req.query.fboBatch
+    ? { fboCargoes: { some: { shipment: { batchId: String(req.query.fboBatch), status: { not: 'CANCELLED' } } } } }
+    : req.query.docId
     ? { docId: String(req.query.docId) }
     : { id: { in: String(req.query.ids ?? '').split(',').filter(Boolean) } };
   const quants = await prisma.quant.findMany({
@@ -378,6 +380,7 @@ router.post('/quants/:id/replace-code', async (req: AuthRequest, res: Response):
 // GET /api/stock/quant-codes.csv?docId=… | ?quantId=… | ?ids=a,b — список кодов ЧЗ для УПД
 router.get('/quant-codes.csv', async (req: AuthRequest, res: Response) => {
   const where: Prisma.QuantWhereInput = req.query.quantId ? { id: String(req.query.quantId) }
+    : req.query.fboBatch ? { fboCargoes: { some: { shipment: { batchId: String(req.query.fboBatch), status: { not: 'CANCELLED' } } } } }
     : req.query.docId ? { docId: String(req.query.docId) }
     : { id: { in: String(req.query.ids ?? '').split(',').filter(Boolean) } };
   const quants = await prisma.quant.findMany({

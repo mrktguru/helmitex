@@ -22,6 +22,7 @@ import printRouter from './routes/print';
 import ozonFbsRouter from './routes/ozonFbs';
 import { syncFbs } from './services/ozonFbs';
 import { syncAllShipments } from './services/fbo';
+import { startFboAuto } from './services/fboBatch';
 import { ozonConfigured } from './services/ozon';
 import { startAdsSync } from './services/ads';
 import { startChartsSync } from './services/adsCharts';
@@ -76,6 +77,8 @@ app.listen(PORT, () => {
 // Статусы FBO-поставок из Ozon — раз в 15 минут
 if (ozonConfigured()) {
   setInterval(() => { syncAllShipments().catch((e) => console.warn('[fbo sync]', e)); }, 15 * 60_000);
+  // Автопилот отправок FBO: черновики, бронь, грузоместа, стикеры
+  startFboAuto();
   setInterval(() => { syncFbs().catch((e) => console.warn('[ozon fbs sync]', e.message)); }, 5 * 60_000);
   // Статистика рекламы и продаж за последние дни — раз в 3 часа
   // после каждого снимка (раз в 30 мин) — решения биддера по кампаниям, где он включён

@@ -23,6 +23,7 @@ import StockQuantDoc from './pages/stock/StockQuantDoc';
 import StockQuantDetail from './pages/stock/StockQuantDetail';
 import StockFboList from './pages/stock/StockFboList';
 import StockFbo from './pages/stock/StockFbo';
+import FboBatch from './pages/stock/FboBatch';
 import AdsAnalytics from './pages/ads/AdsAnalytics';
 import DeferredCarts from './pages/ads/DeferredCarts';
 import StockMarking from './pages/stock/StockMarking';
@@ -65,6 +66,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             <Route path="wb/:id" element={<WbWizard />} />
             <Route path="ozon-fbs" element={<OzonFbs />} />
             <Route path="fbo" element={<StockFboList />} />
+            <Route path="fbo/batch/:id" element={<FboBatch />} />
             <Route path="fbo/:id" element={<StockFbo />} />
             <Route path="ads" element={<AdsAnalytics />} />
             <Route path="ads-carts" element={<DeferredCarts />} />

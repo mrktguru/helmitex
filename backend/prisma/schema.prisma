@@ -17,6 +17,7 @@ model User {
   projects     Project[]
   stockDocs    StockDoc[]
   fboShipments FboShipment[]
+  fboBatches   FboBatch[]
 }
 
 enum Role {
@@ -433,6 +434,29 @@ model FboShipment {
   updatedAt          DateTime   @updatedAt
   shippedAt          DateTime?
   cargoes            FboCargo[]
+  // Отправка (несколько поставок по кластерам из одного плана)
+  batchId            String?
+  batch              FboBatch?  @relation(fields: [batchId], references: [id])
+  // Автопилот: черновик в фоне; после брони — грузоместа и стикеры без участия человека
+  autoDraft          Boolean    @default(false)
+  autoPrepare        Boolean    @default(false)
+  autoSlot           Json? // { from, to, storageWarehouseId, storageName } — слот, который надо забронировать
+  autoTries          Int        @default(0)
+  autoNextAt         DateTime?
+
+  @@index([batchId])
+}
+
+// Отправка: поставки из плана в разные кластеры, слоты выбираются на одном экране
+model FboBatch {
+  id        String        @id @default(uuid())
+  number    String        @unique // ОТ-261130-01
+  place     Json // { supplyType, dropOffWarehouseId, dropOffName, dropOffType } — откуда везём
+  comment   String?
+  userId    String
+  user      User          @relation(fields: [userId], references: [id])
+  createdAt DateTime      @default(now())
+  shipments FboShipment[]
 }
 
 model FboCargo {
