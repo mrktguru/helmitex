@@ -229,6 +229,10 @@ function stage(s: Row): { name: 'book' | 'draft' | 'cargoes' | 'labels' | 'done'
 }
 
 const MAX_TRIES: Record<string, number> = { book: 2, draft: 3, cargoes: 6, labels: 4 };
+// Лимит Ozon по методу: после 429 шаг этого типа у всех поставок ждёт, а не бьётся в лимит по очереди
+const RATE_LIMIT = /частоту|лимит запросов|превышен лимит|429/i;
+const MAX_RATE_WAITS = 15; // ~15 мин ожидания лимита — дальше это уже не лимит, а сбой
+const cooldown: Partial<Record<string, number>> = {};
 
 async function loop() {
   for (let guard = 0; guard < 500; guard++) {
@@ -242,8 +246,9 @@ async function loop() {
       },
       orderBy: { createdAt: 'asc' },
     });
-    if (!list.length) return;
-    const s = list.map((x) => ({ x, st: stage(x) })).sort((a, b) => a.st.prio - b.st.prio)[0];
+    const ready = list.map((x) => ({ x, st: stage(x) })).filter((y) => !(cooldown[y.st.name] && cooldown[y.st.name]! > Date.now()));
+    if (!ready.length) return;
+    const s = ready.sort((a, b) => a.st.prio - b.st.prio)[0];
     await step(s.x, s.st.name);
   }
 }
@@ -277,8 +282,11 @@ async function step(s: Row, name: ReturnType<typeof stage>['name']) {
     // Без смысла повторять: слот занят, Ozon урезал состав, нет артикула, отменена и т.п.
     const final = /недоступен|не примет|не всё|урез|не указан артикул|не сверен|недоступно|отменен|не принимает|NOT_AVAILABLE|CAN_NOT_CREATE|маршрут/i.test(msg)
       || cur?.status === 'CANCELLED' || (name === 'book' && cur?.status === 'DRAFT');
+    const rate = RATE_LIMIT.test(msg);
+    if (rate) cooldown[name] = Date.now() + 60_000;
+    // ожидание лимита Ozon — не неудачная попытка: ждём, сколько нужно (с потолком)
     const tries = s.autoTries + 1;
-    if (final || tries >= MAX_TRIES[name]) {
+    if (final || (rate ? tries >= MAX_RATE_WAITS : tries >= MAX_TRIES[name])) {
       await prisma.fboShipment.update({
         where: { id },
         data: {

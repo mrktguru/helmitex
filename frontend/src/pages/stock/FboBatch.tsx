@@ -561,7 +561,9 @@ export default function FboBatch() {
                       <div className="flex-1 min-w-0">
                         <div className="text-sm flex items-baseline gap-1 min-w-0"><b className="truncate">{s.clusterName}</b>{nInCluster(s) && <span className="text-slate-500 flex-none">{nInCluster(s).replace(' · ', '')}</span>}</div>
                         <div className={clsx('text-[12px] truncate', err ? 'text-red-700' : 'text-slate-500')}>
-                          {s.autoPrepare ? <><Spin /> {RUN_TEXT[Math.min(idx, 3)]}{s.autoTries > 0 && <span className="text-amber-700"> · повтор {s.autoTries}</span>}</>
+                          {s.autoPrepare ? (s.autoNextAt && Date.parse(s.autoNextAt) > now
+                              ? <span className="text-amber-700"><Spin /> {/лимит|частоту/i.test(s.lastError ?? '') ? 'лимит запросов Ozon' : 'Ozon ещё не готов'} — повтор через {Math.ceil((Date.parse(s.autoNextAt) - now) / 1000)} с</span>
+                              : <><Spin /> {RUN_TEXT[Math.min(idx, 3)]}</>)
                             : err ? s.lastError
                             : <>{slotFrom ? `${dayLabel(slotFrom)} ${hm(slotFrom)}` : '—'} · <b className="text-slate-700">{s.boxes} кор.</b>{s.ozonOrderNumber && <span className="hidden sm:inline font-mono"> · {s.ozonOrderNumber}</span>}</>}
                         </div>
