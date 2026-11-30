@@ -288,10 +288,19 @@ function unavailableText(r: string): string {
   return map[r] ?? r;
 }
 
+// Коды Ozon при создании черновика — понятным текстом
+function draftErrorText(code: string): string {
+  const map: Record<string, string> = {
+    CAN_NOT_CREATE_DRAFT: 'Ozon не создал черновик',
+    NOT_AVAILABLE_CLUSTERS: 'кластер сейчас не принимает поставки через этот пункт отгрузки — уберите кластер или выберите другой пункт',
+  };
+  return map[code] ? `${map[code]} (${code})` : code;
+}
+
 function describeDraftErrors(errors: any[]): string {
   return errors.map((e) => {
     const rejected = (e.items_validation ?? []).flatMap((v: any) => (v.rejected_items ?? []).map((r: any) => `SKU ${r.sku}: ${(r.reasons ?? []).join(', ')}`));
-    return [e.error_message, e.message, ...(e.error_reasons ?? []), ...rejected].filter((x) => x && x !== 'UNSPECIFIED').join('; ');
+    return [e.error_message, e.message, ...(e.error_reasons ?? []), ...rejected].filter((x) => x && x !== 'UNSPECIFIED').map(draftErrorText).join('; ');
   }).join(' | ') || 'Ozon отклонил черновик';
 }
 

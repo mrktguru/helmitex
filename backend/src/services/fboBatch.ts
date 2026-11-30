@@ -274,7 +274,7 @@ async function step(s: Row, name: ReturnType<typeof stage>['name']) {
     const msg = (e as Error).message;
     const cur = await prisma.fboShipment.findUnique({ where: { id } });
     // Без смысла повторять: слот занят, Ozon урезал состав, нет артикула, отменена и т.п.
-    const final = /недоступен|не примет|не всё|урез|не указан артикул|не сверен|недоступно|отменен|не принимает/i.test(msg)
+    const final = /недоступен|не примет|не всё|урез|не указан артикул|не сверен|недоступно|отменен|не принимает|NOT_AVAILABLE|CAN_NOT_CREATE|маршрут/i.test(msg)
       || cur?.status === 'CANCELLED' || (name === 'book' && cur?.status === 'DRAFT');
     const tries = s.autoTries + 1;
     if (final || tries >= MAX_TRIES[name]) {

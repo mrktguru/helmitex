@@ -289,7 +289,12 @@ export default function FboBatch() {
             <span className="text-xs tabular-nums text-slate-500">{g.boxes} кор.<span className="hidden sm:inline"> · {g.units} шт</span></span>
           </div>
           <div className="text-[11.5px] text-slate-500">
-            {g.drafting ? <span className="text-brand-700"><Spin /> создаю черновик в Ozon…</span>
+            {g.drafting ? (() => {
+              const waitAt = Math.max(...g.ships.filter((s: any) => s.autoDraft && s.autoNextAt).map((s: any) => Date.parse(s.autoNextAt)));
+              return waitAt > now
+                ? <span className="text-amber-700"><Spin /> лимит Ozon — повтор через {Math.ceil((waitAt - now) / 1000)} с</span>
+                : <span className="text-brand-700"><Spin /> черновик в очереди к Ozon…</span>;
+            })()
               : g.lead ? <span className="text-emerald-700">✓ черновик</span>
               : s0.lastError ? <span className="text-red-600">черновик не создан</span> : <span>ждёт черновика</span>}
             {g.lead && <span className="hidden lg:inline"> · {g.direct ? 'прямая' : 'кросс-докинг'}{g.lead.dropOffName ? ` · ${g.lead.dropOffName}` : ''}</span>}
@@ -422,6 +427,15 @@ export default function FboBatch() {
       {/* ── Слоты ── */}
       {groups.length > 0 && (
         <section className="space-y-3">
+          {groups.some((g) => g.drafting) && (() => {
+            const total = groups.length, done = groups.filter((g) => !g.drafting).length, waiting = total - done;
+            return (
+              <div className="text-[12.5px] md:text-sm bg-brand-50 border border-brand-200 text-brand-900 rounded-xl px-3 py-2.5">
+                <b>Черновики Ozon: готово {done} из {total}.</b> Ozon создаёт не больше ~2 черновиков в минуту, поэтому остальные идут по очереди —
+                ещё около {Math.max(1, Math.ceil(waiting / 2))} мин. Слоты готовых кластеров уже можно выбирать и бронировать.
+              </div>
+            );
+          })()}
           <div className="md:hidden bg-white border border-slate-200 rounded-xl p-2.5 space-y-1.5">
             <div className="flex items-center gap-2 text-[13px]">
               <span className="text-brand-700">⚡</span>
