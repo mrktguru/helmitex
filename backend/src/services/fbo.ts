@@ -338,7 +338,7 @@ export async function getTimeslots(id: string, storageWarehouseId?: string | nul
   expect(s, 'OZON_DRAFT');
   draftAlive(s);
   const ymd = (d: Date) => d.toISOString().slice(0, 10);
-  const r = await fetchSlots(s, id, storageWarehouseId, ymd(new Date()), ymd(new Date(Date.now() + 27 * 86400_000)));
+  const r = await fetchSlots(s, id, storageWarehouseId, ymd(new Date()), ymd(new Date(Date.now() + 28 * 86400_000)));
   return { ...r, fetchedAt: new Date().toISOString() };
 }
 
@@ -353,8 +353,10 @@ export async function book(id: string, opt: { from: string; to: string; storageW
     if (short.length) throw new StockError(shortageText(short, `склад ${opt.storageName ?? opt.storageWarehouseId}`));
   }
   // Перед бронированием — свежая проверка у Ozon: слот ещё есть?
+  // Ozon сдвигает запрошенный период (за 02.12–02.12 отдаёт слоты 03.12), поэтому берём окно ±1 день и ищем точное время
   const day = opt.from.slice(0, 10);
-  const fresh = await fetchSlots(s, id, opt.storageWarehouseId, day, day);
+  const shift = (n: number) => new Date(Date.parse(day + 'T00:00:00Z') + n * 86400_000).toISOString().slice(0, 10);
+  const fresh = await fetchSlots(s, id, opt.storageWarehouseId, shift(-1), shift(1));
   if (!fresh.days.some((d: any) => d.slots.some((x: any) => x.from === opt.from))) {
     throw new StockError(`Слот ${day.split('-').reverse().slice(0, 2).join('.')} ${opt.from.slice(11, 16)} уже недоступен у Ozon — список слотов обновлён, выберите другой`);
   }
