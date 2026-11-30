@@ -234,7 +234,7 @@ router.post('/fbo/:id/draft', h(async (req, res) => {
 }));
 
 router.get('/fbo/:id/timeslots', h(async (req, res) => {
-  res.json(await getTimeslots(req.params.id, req.query.storageWarehouseId ? String(req.query.storageWarehouseId) : null));
+  res.json(await getTimeslots(req.params.id, req.query.storageWarehouseId ? String(req.query.storageWarehouseId) : null, Number(req.query.week) || 0));
 }));
 
 router.post('/fbo/:id/book', h(async (req, res) => {

@@ -296,9 +296,9 @@ export const api = {
   getFbo: (id: string) => request<any>(`/stock/fbo/${id}`),
   createFbo: (data: any) => request<any>('/stock/fbo', { method: 'POST', body: JSON.stringify(data) }),
   fboDraft: (id: string, data: any) => request<any>(`/stock/fbo/${id}/draft`, { method: 'POST', body: JSON.stringify(data) }),
-  fboTimeslots: (id: string, storageWarehouseId?: string) =>
-    request<{ timezone: string | null; days: { date: string; slots: { from: string; to: string }[] }[] }>(
-      `/stock/fbo/${id}/timeslots${storageWarehouseId ? `?storageWarehouseId=${storageWarehouseId}` : ''}`),
+  fboTimeslots: (id: string, storageWarehouseId?: string, week = 0) =>
+    request<{ timezone: string | null; fetchedAt?: string; week: number; weeks: number; from: string; to: string; days: { date: string; slots: { from: string; to: string }[] }[] }>(
+      `/stock/fbo/${id}/timeslots?week=${week}${storageWarehouseId ? `&storageWarehouseId=${storageWarehouseId}` : ''}`),
   fboBook: (id: string, data: any) => request<any>(`/stock/fbo/${id}/book`, { method: 'POST', body: JSON.stringify(data) }),
   fboAction: (id: string, action: 'cargoes' | 'labels' | 'ship' | 'cancel' | 'sync' | 'trim') =>
     request<any>(`/stock/fbo/${id}/${action}`, { method: 'POST' }),

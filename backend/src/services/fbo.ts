@@ -333,13 +333,20 @@ async function fetchSlots(s: Shipment, id: string, storageWarehouseId: string | 
   };
 }
 
-export async function getTimeslots(id: string, storageWarehouseId?: string | null) {
+// Слоты по неделям: week=0 — с сегодня 7 дней, week=1 — следующие 7 и т.д. (Ozon даёт не дальше ~4 недель).
+// Ozon сдвигает запрошенный период на сутки, поэтому спрашиваем с запасом и обрезаем по датам сами.
+export const SLOT_WEEKS = 4;
+export async function getTimeslots(id: string, storageWarehouseId?: string | null, week = 0) {
   const s = await load(id);
   expect(s, 'OZON_DRAFT');
   draftAlive(s);
-  const ymd = (d: Date) => d.toISOString().slice(0, 10);
-  const r = await fetchSlots(s, id, storageWarehouseId, ymd(new Date()), ymd(new Date(Date.now() + 27 * 86400_000)));
-  return { ...r, fetchedAt: new Date().toISOString() };
+  const w = Math.max(0, Math.min(SLOT_WEEKS - 1, Math.floor(week) || 0));
+  const msk = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
+  const add = (d: string, n: number) => new Date(Date.parse(d + 'T00:00:00Z') + n * 86400_000).toISOString().slice(0, 10);
+  const from = add(msk, w * 7); const to = add(from, 6);
+  const r = await fetchSlots(s, id, storageWarehouseId, add(from, -1), add(to, 1));
+  const days = r.days.filter((d: any) => d.date.slice(0, 10) >= from && d.date.slice(0, 10) <= to);
+  return { ...r, days, week: w, weeks: SLOT_WEEKS, from, to, fetchedAt: new Date().toISOString() };
 }
 
 export async function book(id: string, opt: { from: string; to: string; storageWarehouseId?: string | null; storageName?: string | null }) {

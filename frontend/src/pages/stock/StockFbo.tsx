@@ -18,7 +18,8 @@ export default function StockFbo() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [storage, setStorage] = useState<{ id: string; name: string } | null>(null);
-  const [slots, setSlots] = useState<{ timezone: string | null; fetchedAt?: string; days: { date: string; slots: { from: string; to: string }[] }[] } | null>(null);
+  const [slots, setSlots] = useState<{ timezone: string | null; fetchedAt?: string; week: number; weeks: number; from: string; to: string; days: { date: string; slots: { from: string; to: string }[] }[] } | null>(null);
+  const [week, setWeek] = useState(0);
   const [slot, setSlot] = useState<{ from: string; to: string } | null>(null);
   const [log, setLog] = useState<any[] | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
@@ -43,10 +44,10 @@ export default function StockFbo() {
   const draftExpired = draftAgeMin != null && draftAgeMin > 29;
   const warehouses: any[] = s?.draftWarehouses ?? [];
 
-  async function loadSlots(storageId?: string, quiet = false) {
-    if (!quiet) { setSlots(null); setSlot(null); }
+  async function loadSlots(storageId?: string, quiet = false, wk = week) {
+    if (!quiet) { setSlots(null); setSlot(null); setWeek(wk); }
     const get = async () => {
-      const r = await api.fboTimeslots(id!, storageId);
+      const r = await api.fboTimeslots(id!, storageId, wk);
       setSlots(r);
       // выбранный слот пропал у Ozon — снять выбор
       setSlot((cur) => cur && r.days.some((d: any) => d.slots.some((x: any) => x.from === cur.from)) ? cur : null);
@@ -56,9 +57,9 @@ export default function StockFbo() {
   // Слоты меняются — пока открыт выбор, обновляем список у Ozon каждые 2 минуты
   useEffect(() => {
     if (s?.status !== 'OZON_DRAFT' || draftExpired || !slots) return;
-    const t = window.setInterval(() => loadSlots(storage?.id, true), 120_000);
+    const t = window.setInterval(() => loadSlots(storage?.id, true, week), 120_000);
     return () => window.clearInterval(t);
-  }, [s?.status, draftExpired, !!slots, storage?.id]);
+  }, [s?.status, draftExpired, !!slots, storage?.id, week]);
   // Для кросс-докинга слоты сразу, для прямой — после выбора склада
   useEffect(() => {
     if (s?.status === 'OZON_DRAFT' && s.supplyType === 'CROSSDOCK' && !draftExpired && !slots) loadSlots();
@@ -192,7 +193,7 @@ export default function StockFbo() {
                 const lacks = w.accepted && [...bySku.values()].some((v) => (w.accepted[v.sku] ?? 0) < v.units);
                 const ok = w.availability_status?.state === 'FULL_AVAILABLE' && !lacks;
                 return (
-                  <button key={wid} disabled={!ok} onClick={() => { setStorage({ id: wid, name: w.storage_warehouse.name }); loadSlots(wid); }}
+                  <button key={wid} disabled={!ok} onClick={() => { setStorage({ id: wid, name: w.storage_warehouse.name }); loadSlots(wid, false, 0); }}
                     className={clsx('border rounded-lg px-3 py-2 text-left text-sm', storage?.id === wid ? 'border-brand-500 bg-brand-50' : 'hover:bg-slate-50', !ok && 'opacity-40')}>
                     {w.storage_warehouse.name}<div className="text-xs text-slate-500">{lacks ? 'примет не всё' : ok ? 'доступен' : w.availability_status?.invalid_reason}</div>
                   </button>
@@ -200,8 +201,18 @@ export default function StockFbo() {
               })}
             </div>
           )}
+          {(slots || busy === 'slots') && (
+            <div className="flex items-center gap-2 text-sm">
+              <button disabled={!!busy || week === 0} onClick={() => loadSlots(storage?.id, false, week - 1)} className={btnSecondary}>← неделя</button>
+              <span className="tabular-nums text-slate-700 min-w-[11rem] text-center">
+                {slots ? `${dayLabel(slots.from)} — ${dayLabel(slots.to)}` : 'Загружаю…'}
+              </span>
+              <button disabled={!!busy || week >= (slots?.weeks ?? 4) - 1} onClick={() => loadSlots(storage?.id, false, week + 1)} className={btnSecondary}>неделя →</button>
+              <span className="text-xs text-slate-500">неделя {week + 1} из {slots?.weeks ?? 4}</span>
+            </div>
+          )}
           {busy === 'slots' && <p className="text-sm text-slate-500">Загружаю слоты…</p>}
-          {slots && (slots.days.length === 0 ? <p className="text-sm text-amber-700">Свободных слотов на 4 недели нет.</p> : (
+          {slots && (slots.days.length === 0 ? <p className="text-sm text-amber-700">На эту неделю свободных слотов нет — посмотрите следующую.</p> : (
             <div className="space-y-2 max-h-96 overflow-auto">
               {slots.days.map((d) => (
                 <div key={d.date} className="flex flex-wrap items-center gap-1.5">
@@ -219,13 +230,13 @@ export default function StockFbo() {
           {slots && <p className="text-xs text-slate-500 flex flex-wrap gap-x-3">
             {slots.timezone && <span>Время местное для пункта отгрузки ({slots.timezone}).</span>}
             {slots.fetchedAt && <span>Слоты от Ozon на {new Date(slots.fetchedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}, обновляются каждые 2 мин.</span>}
-            <button disabled={!!busy} onClick={() => loadSlots(storage?.id)} className="text-brand-700 hover:underline">↻ обновить слоты</button>
+            <button disabled={!!busy} onClick={() => loadSlots(storage?.id, false, week)} className="text-brand-700 hover:underline">↻ обновить слоты</button>
           </p>}
           <div className="flex gap-2">
             <button disabled={!slot || !!busy || (s.supplyType === 'DIRECT' && !storage)}
               onClick={() => run('book', async () => {
                 try { return await api.fboBook(id!, { from: slot!.from, to: slot!.to, storageWarehouseId: storage?.id ?? null, storageName: storage?.name ?? null }); } catch (e) {
-                  loadSlots(storage?.id, true); // Ozon отказал — показать актуальные слоты
+                  loadSlots(storage?.id, true, week); // Ozon отказал — показать актуальные слоты
                   throw e;
                 }
               })}
