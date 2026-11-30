@@ -21,6 +21,15 @@ const DOTS = ['#dc2626', '#ea580c', '#7c3aed', '#d97706', '#0891b2', '#16a34a', 
 const plural = (n: number, one: string, few: string, many: string) =>
   n % 10 === 1 && n % 100 !== 11 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? few : many;
 
+const svg = { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
+function IconDownload() { return <svg {...svg}><path d="M12 4v11" /><path d="M7.5 10.5 12 15l4.5-4.5" /><path d="M5 19h14" /></svg>; }
+function IconCheck({ size = 12 }: { size?: number }) { return <svg {...svg} width={size} height={size} strokeWidth={3.2}><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>; }
+function IconChevron({ open }: { open?: boolean }) { return <svg {...svg} width={16} height={16} className={clsx('flex-none text-slate-400 transition-transform', open && 'rotate-180')}><path d="m6 9 6 6 6-6" /></svg>; }
+function IconBack() { return <svg {...svg} width={22} height={22}><path d="m15 18-6-6 6-6" /></svg>; }
+function IconX() { return <svg {...svg} width={14} height={14}><path d="M6 6l12 12M18 6 6 18" /></svg>; }
+function IconClock() { return <svg {...svg} width={13} height={13}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>; }
+function IconBolt() { return <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7z" /></svg>; }
+
 function Spin() {
   return <svg className="animate-spin inline-block" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M12 3a9 9 0 109 9" strokeLinecap="round" /></svg>;
 }
@@ -39,7 +48,7 @@ function Steps({ s }: { s: any }) {
             <span className={clsx('w-[22px] h-[22px] rounded-full inline-flex items-center justify-center text-[11px] font-bold',
               st === 'ok' && 'bg-brand-500 text-white', st === 'run' && 'border-2 border-brand-500 text-brand-700 bg-white',
               st === 'err' && 'bg-red-600 text-white', st === 'wait' && 'bg-slate-200 text-slate-400')}>
-              {st === 'ok' ? '✓' : st === 'run' ? <Spin /> : st === 'err' ? '!' : i + 1}
+              {st === 'ok' ? <IconCheck /> : st === 'run' ? <Spin /> : st === 'err' ? '!' : i + 1}
             </span>
             {i < 3 && <span className={clsx('h-0.5 w-2.5', st === 'ok' ? 'bg-brand-500' : 'bg-slate-200')} />}
           </span>
@@ -141,11 +150,14 @@ export default function FboBatch() {
   const [editPlace, setEditPlace] = useState(false);
   const [quickMsg, setQuickMsg] = useState('');
   const loadingRef = useRef(new Set<string>());
+  const [open, setOpen] = useState<Set<string>>(new Set());     // раскрытые поставки
+  const [closed, setClosed] = useState<Set<string>>(new Set()); // свёрнутые вручную (с ошибкой раскрыты по умолчанию)
+  const [dlAllState, setDlAllState] = useState<string | null>(null);
 
   async function load() {
     try { setB(await api.getFboBatch(id!)); } catch (e: any) { setError(e.message); }
   }
-  useEffect(() => { load(); }, [id]);
+  useEffect(() => { load(); api.syncFboAll().then(load).catch(() => {}); }, [id]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
 
   const list: any[] = b?.shipments ?? [];
@@ -266,12 +278,25 @@ export default function FboBatch() {
     setError('');
     try { await downloadFile(path, 'file'); } catch (e: any) { setError(e.message); }
   }
+  // Все стикеры — по файлу на поставку, по очереди (у каждого своё описание для «Поделиться»).
+  // На телефоне следующий файл — когда закрыли шторку предыдущего.
+  async function dlAll() {
+    const files = progSorted.filter((s) => s.labelS3Key);
+    for (let i = 0; i < files.length; i++) {
+      setDlAllState(files.length > 1 ? `Скачиваю ${i + 1} из ${files.length}…` : 'Скачиваю…');
+      await dl(`/stock/fbo/${files[i].id}/labels.pdf`);
+      await new Promise<void>((res) => { const t = setInterval(() => { if (!document.getElementById('dl-sheet')) { clearInterval(t); res(); } }, 300); });
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    setDlAllState(null);
+  }
 
   if (error && !b) return <p className="text-red-600">{error}</p>;
   if (!b) return <p className="text-slate-500">Загрузка…</p>;
 
   const ready = live.filter((s) => s.labelS3Key && s.status !== 'CANCELLED');
   const readyBoxes = ready.reduce((t, s) => t + s.boxes, 0);
+  const allReady = ready.length === progress.length;
   const step = groups.length ? 1 : live.some((s) => (STEP_IDX[s.status] ?? 0) < 4) ? 2 : 3;
   const minExp = Math.min(...groups.filter((g) => g.lead && !g.expired).map((g) => g.expires));
   const left = Number.isFinite(minExp) ? Math.max(0, Math.round((minExp - now) / 1000)) : null;
@@ -295,7 +320,7 @@ export default function FboBatch() {
                 ? <span className="text-amber-700"><Spin /> лимит Ozon — повтор через {Math.ceil((waitAt - now) / 1000)} с</span>
                 : <span className="text-brand-700"><Spin /> черновик в очереди к Ozon…</span>;
             })()
-              : g.lead ? <span className="text-emerald-700">✓ черновик</span>
+              : g.lead ? <span className="text-emerald-700 inline-flex items-center gap-1"><IconCheck size={11} /> черновик</span>
               : s0.lastError ? <span className="text-red-600">черновик не создан</span> : <span>ждёт черновика</span>}
             {g.lead && <span className="hidden lg:inline"> · {g.direct ? 'прямая' : 'кросс-докинг'}{g.lead.dropOffName ? ` · ${g.lead.dropOffName}` : ''}</span>}
           </div>
@@ -338,9 +363,9 @@ export default function FboBatch() {
           <button onClick={() => setActive(g.key)} className="flex-1 flex items-center gap-2 text-left">
             <span className="text-slate-500 flex-1">Слот</span>
             {sel[g.key] ? <b className="text-brand-700">{slotLabel(sel[g.key]!)}</b> : <span className="text-amber-700 font-medium">{on ? 'не выбран' : 'выбрать'}</span>}
-            {!on && <span className="lg:hidden text-slate-400">▾</span>}
+            {!on && <span className="lg:hidden"><IconChevron /></span>}
           </button>
-          {sel[g.key] && <button onClick={() => setSel((m) => ({ ...m, [g.key]: null }))} className={clsx('text-slate-400 hover:text-slate-700', !on && 'hidden lg:inline')} title="Снять выбор">✕</button>}
+          {sel[g.key] && <button onClick={() => setSel((m) => ({ ...m, [g.key]: null }))} className={clsx('text-slate-400 hover:text-slate-700', !on && 'hidden lg:inline')} title="Снять выбор"><IconX /></button>}
         </div>
         {withPicker && on && g.lead && !g.expired && (!g.direct || storage[g.key]) && (
           <div className="lg:hidden border-t pt-2.5">
@@ -364,7 +389,7 @@ export default function FboBatch() {
     <div className="space-y-4 pb-24 lg:pb-4">
       {/* Шапка: телефон — как экран приложения: заголовок шага и таймер */}
       <div className="md:hidden flex items-center gap-2 -mt-1">
-        <Link to="/stock/fbo?tab=list" className="text-slate-500 text-xl leading-none px-1" aria-label="Назад">‹</Link>
+        <Link to="/stock/fbo?tab=list" className="text-slate-500 text-xl leading-none px-1" aria-label="Назад"><IconBack /></Link>
         <div className="flex-1 min-w-0">
           <div className="font-bold text-[16px] leading-tight truncate">
             {step === 1 ? `Слоты · ${groups.length} ${plural(groups.length, 'кластер', 'кластера', 'кластеров')}` : step === 2 ? 'Бронирую и готовлю' : `Отправка ${b.number}`}
@@ -377,7 +402,7 @@ export default function FboBatch() {
         </div>
         {left != null && groups.length > 0 && (
           <span className={clsx('text-[11px] font-semibold px-2 py-1 rounded-full border font-mono', left < 300 ? 'bg-red-50 text-red-700 border-red-200' : 'bg-amber-50 text-amber-800 border-amber-200')}>
-            ⏱ {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
+            <span className="inline-flex items-center gap-1"><IconClock />{Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}</span>
           </span>
         )}
       </div>
@@ -389,7 +414,7 @@ export default function FboBatch() {
             <span key={t} className="flex items-center gap-2">
               <span className={clsx('w-[22px] h-[22px] rounded-full inline-flex items-center justify-center text-[11px] font-bold',
                 i < step || (i === 3 && step === 3) ? 'bg-brand-500 text-white' : i === step ? 'border-2 border-brand-500 text-brand-700' : 'bg-slate-200 text-slate-400')}>
-                {i < step || (i === 3 && step === 3) ? '✓' : i + 1}
+                {i < step || (i === 3 && step === 3) ? <IconCheck /> : i + 1}
               </span>
               <span className={i === step ? 'text-brand-700 font-semibold' : i < step ? 'text-slate-600' : 'text-slate-400'}>{t}</span>
               {i < 3 && <span className="w-6 h-px bg-slate-300" />}
@@ -399,7 +424,7 @@ export default function FboBatch() {
         <div className="flex-1" />
         {left != null && groups.length > 0 && (
           <span className={clsx('text-xs font-semibold px-2.5 py-1 rounded-full border font-mono', left < 300 ? 'bg-red-50 text-red-700 border-red-200' : 'bg-amber-50 text-amber-800 border-amber-200')}>
-            ⏱ черновики Ozon ещё {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
+            <span className="inline-flex items-center gap-1.5"><IconClock />черновики Ozon ещё {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}</span>
           </span>
         )}
       </div>
@@ -438,7 +463,7 @@ export default function FboBatch() {
           })()}
           <div className="md:hidden bg-white border border-slate-200 rounded-xl p-2.5 space-y-1.5">
             <div className="flex items-center gap-2 text-[13px]">
-              <span className="text-brand-700">⚡</span>
+              <span className="text-brand-700"><IconBolt /></span>
               <span className="flex-1">Поставить <b>самые ранние</b> слоты везде</span>
               <button onClick={earliest} className={btnSecondary + ' !py-1.5 !px-2.5 !text-xs'}>Применить</button>
             </div>
@@ -448,7 +473,7 @@ export default function FboBatch() {
             </div>
           </div>
           <div className="hidden md:flex bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex-wrap items-center gap-2 text-sm">
-            <span className="text-brand-700">⚡</span><span>Быстрый выбор:</span>
+            <span className="text-brand-700"><IconBolt /></span><span>Быстрый выбор:</span>
             <button onClick={earliest} className={btnSecondary + ' !py-1 !text-[13px]'}>Самые ранние везде</button>
             <button onClick={oneDay} className={btnSecondary + ' !py-1 !text-[13px]'}>Один день для всех</button>
             <span className="text-xs text-slate-500">{quickMsg || 'потом можно поправить по каждому кластеру'}</span>
@@ -496,130 +521,118 @@ export default function FboBatch() {
       {/* ── Бронь, подготовка, стикеры ── */}
       {progress.length > 0 && (
         <section className="space-y-3">
-          {/* телефон */}
-          {ready.length === progress.length ? (
-            <div className="md:hidden rounded-2xl bg-brand-600 text-white p-4 space-y-3">
-              <div className="text-sm opacity-80">Все стикеры готовы</div>
-              <div className="text-2xl font-bold tabular-nums">{readyBoxes} {plural(readyBoxes, 'стикер', 'стикера', 'стикеров')}</div>
-              <div className="grid grid-cols-2 gap-2">
-                <button onClick={() => dl(`/stock/fbo/batches/${id}/labels.pdf`)} className="rounded-xl py-2.5 bg-white text-brand-700 font-semibold text-sm">⬇ PDF всех</button>
-                <button onClick={() => dl(`/stock/fbo/batches/${id}/labels.pdf`)} className="rounded-xl py-2.5 bg-brand-700 text-white font-semibold text-sm">Поделиться</button>
-              </div>
-            </div>
-          ) : (
-            <div className="md:hidden"><div className="h-2 rounded bg-slate-200 overflow-hidden"><i className="block h-full bg-brand-500 transition-all" style={{ width: `${(ready.length / progress.length) * 100}%` }} /></div></div>
-          )}
-          <div className="md:hidden space-y-2">
-            {progSorted.map((s) => {
-              const idx = STEP_IDX[s.status] ?? 0;
-              const err = !!s.lastError && !s.autoPrepare && idx < 4;
-              const slotFrom = s.timeslotFrom ?? s.autoSlot?.from;
-              const done = idx >= 4;
-              return (
-                <div key={s.id} className={clsx('bg-white border rounded-xl p-3', err ? 'border-red-200 bg-red-50/40' : 'border-slate-200')}>
-                  <div className="flex items-center gap-2">
-                    <i className="w-2.5 h-2.5 rounded-full flex-none" style={{ background: dot(s.clusterId) }} />
-                    <Link to={`/stock/fbo/${s.id}`} className="text-sm flex-1 min-w-0 truncate"><b>{s.clusterName}</b>{nInCluster(s) && <span className="text-slate-500"> {nInCluster(s).replace(' · ', '')}</span>}</Link>
-                    {!done && <Steps s={s} />}
-                    {done && s.status !== 'LABELS_READY' && <span className={clsx('text-[11px] font-medium px-2 py-0.5 rounded-full', FBO_STATUS[s.status].cls)}>{FBO_STATUS[s.status].label}</span>}
-                  </div>
-                  <div className="flex items-center gap-2 mt-1.5 text-[12px] min-h-[32px]">
-                    <span className={clsx('flex-1 min-w-0', err ? 'text-red-700' : done ? 'text-slate-500' : 'text-slate-500')}>
-                      {s.autoPrepare ? <><Spin /> {RUN_TEXT[Math.min(idx, 3)]}{s.autoTries > 0 && <span className="text-amber-700"> · повтор {s.autoTries}</span>}</>
-                        : err ? <>{s.boxes} кор. · {s.lastError}</>
-                        : <>{slotFrom ? `${dayLabel(slotFrom)} ${hm(slotFrom)}` : '—'} · <b className="text-slate-700">{s.boxes} кор.</b>{s.ozonOrderNumber && <span className="font-mono"> · {s.ozonOrderNumber}</span>}</>}
-                    </span>
-                    {err && idx >= 2 && <button disabled={!!busy} onClick={() => run('auto', () => api.fboAuto(s.id))} className={btnPrimary + ' !py-1 !px-2.5 !text-xs'}>Повторить</button>}
-                    {!err && !s.autoPrepare && (idx === 2 || idx === 3) && <button disabled={!!busy} onClick={() => run('auto', () => api.fboAuto(s.id))} className={btnSecondary + ' !py-1 !px-2.5 !text-xs'}>Продолжить</button>}
-                    {s.labelS3Key && <button onClick={() => dl(`/stock/fbo/${s.id}/labels.pdf`)} className="w-9 h-9 grid place-items-center rounded-xl bg-slate-100 text-slate-700" aria-label="Стикеры поставки">⬇</button>}
-                    {s.status === 'LABELS_READY' && (
-                      <button disabled={!!busy} onClick={() => { if (confirm(`Отгрузить ${s.boxes} ${plural(s.boxes, 'коробку', 'коробки', 'коробок')} в ${s.clusterName}? Кванты будут списаны со склада.`)) run('ship', () => api.fboAction(s.id, 'ship')); }}
-                        className="w-9 h-9 grid place-items-center rounded-xl bg-emerald-50 text-emerald-700 font-bold" aria-label="Отгружено">✓</button>
-                    )}
-                    {!['SHIPPED', 'COMPLETED'].includes(s.status) && (
-                      <button disabled={!!busy} onClick={() => { if (confirm(`Отменить поставку ${s.number} (${s.clusterName})?${s.ozonOrderId ? ' Заявка будет отменена в Ozon,' : ''} ${s.boxes} кв. вернутся на склад.`)) run('cancel', () => api.fboAction(s.id, 'cancel')); }}
-                        className="w-9 h-9 grid place-items-center rounded-xl text-slate-400" aria-label="Отменить поставку">⋯</button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-            <div className="grid grid-cols-2 gap-2">
-              <button onClick={() => dl(`/stock/quant-labels.pdf?fboBatch=${id}`)} className={btnSecondary + ' !text-xs'}>Этикетки квантов</button>
-              <button onClick={() => dl(`/stock/quant-codes.csv?fboBatch=${id}`)} className={btnSecondary + ' !text-xs'}>Коды ЧЗ (CSV)</button>
-            </div>
-            {ready.length < progress.length && !groups.length && (
-              <div className="fixed inset-x-0 bottom-0 z-30 bg-white border-t border-slate-200 px-4 pt-3 pb-[max(12px,env(safe-area-inset-bottom))]">
-                <button disabled={!ready.length} onClick={() => dl(`/stock/fbo/batches/${id}/labels.pdf`)} className={btnSecondary + ' w-full !py-3'}>
-                  ⬇ Скачать стикеры ({ready.length} из {progress.length} готовы)
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* десктоп */}
-          <div className={clsx('hidden md:flex rounded-2xl p-4 flex-wrap items-center gap-3', ready.length === progress.length ? 'bg-brand-600 text-white' : 'bg-white border border-slate-200')}>
-            <div className="flex-1 min-w-[220px]">
-              <div className={clsx('text-sm', ready.length === progress.length ? 'opacity-80' : 'text-slate-500')}>
-                {ready.length === progress.length ? 'Все стикеры готовы' : `Готово ${ready.length} из ${progress.length} ${plural(progress.length, 'поставки', 'поставок', 'поставок')}`}
+          <div className={clsx('rounded-2xl p-4 flex flex-wrap items-center gap-3', allReady ? 'bg-brand-600 text-white' : 'bg-white border border-slate-200')}>
+            <div className="flex-1 min-w-[200px]">
+              <div className={clsx('text-sm', allReady ? 'opacity-80' : 'text-slate-500')}>
+                {allReady ? 'Все стикеры готовы' : `Готово ${ready.length} из ${progress.length} ${plural(progress.length, 'поставки', 'поставок', 'поставок')}`}
               </div>
               <div className="text-2xl font-bold tabular-nums">{readyBoxes} {plural(readyBoxes, 'стикер', 'стикера', 'стикеров')}</div>
-              {ready.length < progress.length && <div className="h-2 rounded bg-slate-100 mt-2 overflow-hidden"><i className="block h-full bg-brand-500 transition-all" style={{ width: `${(ready.length / progress.length) * 100}%` }} /></div>}
+              {!allReady && <div className="h-2 rounded bg-slate-100 mt-2 overflow-hidden"><i className="block h-full bg-brand-500 transition-all" style={{ width: `${(ready.length / progress.length) * 100}%` }} /></div>}
             </div>
-            <div className="flex flex-wrap gap-2 w-full sm:w-auto">
-              <button disabled={!ready.length} onClick={() => dl(`/stock/fbo/batches/${id}/labels.pdf`)}
-                className={clsx('rounded-lg px-4 py-2.5 text-sm font-semibold flex-1 sm:flex-none disabled:opacity-40', ready.length === progress.length ? 'bg-white text-brand-700' : 'bg-brand-600 text-white')}>
-                ⬇ Все стикеры одним PDF
+            <div className="grid grid-cols-2 sm:flex gap-2 w-full sm:w-auto">
+              <button disabled={!ready.length || !!dlAllState} onClick={dlAll}
+                className={clsx('col-span-2 rounded-xl px-4 py-2.5 text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-50', allReady ? 'bg-white text-brand-700' : 'bg-brand-600 text-white')}>
+                <IconDownload />
+                {dlAllState ?? (ready.length > 1 ? `Скачать стикеры · ${ready.length} ${plural(ready.length, 'файл', 'файла', 'файлов')}` : 'Скачать стикеры')}
               </button>
-              <button onClick={() => dl(`/stock/quant-labels.pdf?fboBatch=${id}`)} className={clsx('rounded-lg px-3 py-2.5 text-sm font-medium', ready.length === progress.length ? 'bg-brand-700 text-white' : 'border border-slate-300')}>Этикетки квантов</button>
-              <button onClick={() => dl(`/stock/quant-codes.csv?fboBatch=${id}`)} className={clsx('rounded-lg px-3 py-2.5 text-sm font-medium', ready.length === progress.length ? 'bg-brand-700 text-white' : 'border border-slate-300')}>Коды ЧЗ (CSV)</button>
+              <button onClick={() => dl(`/stock/quant-labels.pdf?fboBatch=${id}`)} className={clsx('rounded-xl px-3 py-2.5 text-sm font-medium', allReady ? 'bg-brand-700 text-white' : 'border border-slate-300')}>Этикетки квантов</button>
+              <button onClick={() => dl(`/stock/quant-codes.csv?fboBatch=${id}`)} className={clsx('rounded-xl px-3 py-2.5 text-sm font-medium', allReady ? 'bg-brand-700 text-white' : 'border border-slate-300')}>Коды ЧЗ (CSV)</button>
             </div>
           </div>
 
-          <div className="hidden md:block bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
+          <div className="space-y-2">
             {progSorted.map((s) => {
               const idx = STEP_IDX[s.status] ?? 0;
               const err = !!s.lastError && !s.autoPrepare && idx < 4;
               const slotFrom = s.timeslotFrom ?? s.autoSlot?.from;
               const slotTo = s.timeslotTo ?? s.autoSlot?.to;
-              const state = s.autoPrepare
-                ? <span className="text-slate-600"><Spin /> {RUN_TEXT[Math.min(idx, 3)]}{s.autoTries > 0 && <span className="text-amber-700"> · повтор {s.autoTries}</span>}</span>
-                : err ? <span className="text-red-700">{s.lastError}</span>
-                : idx >= 4 ? <span className={clsx('text-xs font-medium px-2 py-0.5 rounded-full', FBO_STATUS[s.status].cls)}>{FBO_STATUS[s.status].label}</span>
-                : <span className="text-slate-500">{FBO_STATUS[s.status].label}</span>;
+              const isOpen = open.has(s.id) || (err && !closed.has(s.id));
+              const shipped = ['SHIPPED', 'COMPLETED'].includes(s.status);
+              const toggle = () => {
+                if (isOpen) { setOpen((m) => { const n = new Set(m); n.delete(s.id); return n; }); setClosed((m) => new Set(m).add(s.id)); }
+                else { setOpen((m) => new Set(m).add(s.id)); setClosed((m) => { const n = new Set(m); n.delete(s.id); return n; }); }
+              };
               return (
-                <div key={s.id} className={clsx('px-4 py-3 grid gap-x-4 gap-y-2 items-center grid-cols-[1fr_auto] md:grid-cols-[110px_minmax(150px,1.2fr)_150px_70px_auto_minmax(160px,1.4fr)_auto]', err && 'bg-red-50/50')}>
-                  <Link to={`/stock/fbo/${s.id}`} className="font-mono text-xs text-brand-700 hover:underline order-1">{s.number}</Link>
-                  <div className="flex items-center gap-2 min-w-0 order-3 md:order-2 col-span-2 md:col-span-1">
-                    <i className="w-2.5 h-2.5 rounded-full flex-none" style={{ background: dot(s.clusterId) }} />
-                    <span className="truncate font-medium text-sm">{s.clusterName}</span>
-                    {s.ozonOrderNumber && <span className="font-mono text-[11px] text-slate-400 truncate">· {s.ozonOrderNumber}</span>}
+                <div key={s.id} className={clsx('bg-white border rounded-xl overflow-hidden', err ? 'border-red-200' : isOpen ? 'border-brand-300' : 'border-slate-200')}>
+                  {/* свёрнуто: кластер, слот, коробки, ход — и одна кнопка «скачать стикеры» */}
+                  <div className="flex items-center gap-3 px-3 md:px-4 py-2.5">
+                    <button onClick={toggle} className="flex-1 min-w-0 flex items-center gap-3 text-left" aria-expanded={isOpen}>
+                      <i className="w-2.5 h-2.5 rounded-full flex-none" style={{ background: dot(s.clusterId) }} />
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm flex items-baseline gap-1 min-w-0"><b className="truncate">{s.clusterName}</b>{nInCluster(s) && <span className="text-slate-500 flex-none">{nInCluster(s).replace(' · ', '')}</span>}</div>
+                        <div className={clsx('text-[12px] truncate', err ? 'text-red-700' : 'text-slate-500')}>
+                          {s.autoPrepare ? <><Spin /> {RUN_TEXT[Math.min(idx, 3)]}{s.autoTries > 0 && <span className="text-amber-700"> · повтор {s.autoTries}</span>}</>
+                            : err ? s.lastError
+                            : <>{slotFrom ? `${dayLabel(slotFrom)} ${hm(slotFrom)}` : '—'} · <b className="text-slate-700">{s.boxes} кор.</b>{s.ozonOrderNumber && <span className="hidden sm:inline font-mono"> · {s.ozonOrderNumber}</span>}</>}
+                        </div>
+                      </div>
+                      <span className="hidden sm:block">
+                        {idx < 4 ? <Steps s={s} /> : <span className={clsx('text-[11px] font-medium px-2 py-0.5 rounded-full whitespace-nowrap', FBO_STATUS[s.status].cls)}>{FBO_STATUS[s.status].label}</span>}
+                      </span>
+                      <IconChevron open={isOpen} />
+                    </button>
+                    {s.labelS3Key
+                      ? <button onClick={() => dl(`/stock/fbo/${s.id}/labels.pdf`)} title="Скачать стикеры поставки" aria-label="Скачать стикеры поставки"
+                          className="w-10 h-10 flex-none grid place-items-center rounded-xl bg-brand-50 text-brand-700 hover:bg-brand-100"><IconDownload /></button>
+                      : <span className="w-10 flex-none" />}
                   </div>
-                  <div className="text-sm tabular-nums order-4 md:order-3">{slotFrom ? `${dayLabel(slotFrom)} ${hm(slotFrom)}–${slotTo ? hm(slotTo) : ''}` : '—'}</div>
-                  <div className="text-sm font-semibold tabular-nums md:text-right order-5 md:order-4">{s.boxes} кор.</div>
-                  <div className="order-2 md:order-5 justify-self-end md:justify-self-start"><Steps s={s} /></div>
-                  <div className="text-[13px] order-6 col-span-2 md:col-span-1 min-w-0">{state}</div>
-                  <div className="flex flex-wrap gap-1.5 justify-end order-7 col-span-2 md:col-span-1">
-                    {err && idx >= 2 && <button disabled={!!busy} onClick={() => run('auto', () => api.fboAuto(s.id))} className={btnPrimary + ' !py-1 !px-2.5 !text-xs'}>Повторить</button>}
-                    {!err && !s.autoPrepare && (idx === 2 || idx === 3) && <button disabled={!!busy} onClick={() => run('auto', () => api.fboAuto(s.id))} className={btnSecondary + ' !py-1 !px-2.5 !text-xs'}>Продолжить</button>}
-                    {s.labelS3Key && <button onClick={() => dl(`/stock/fbo/${s.id}/labels.pdf`)} className={btnSecondary + ' !py-1 !px-2.5 !text-xs'}>⬇ Стикеры</button>}
-                    {s.status === 'LABELS_READY' && (
-                      <button disabled={!!busy} onClick={() => { if (confirm(`Отгрузить ${s.boxes} ${plural(s.boxes, 'коробку', 'коробки', 'коробок')} в ${s.clusterName}? Кванты будут списаны со склада.`)) run('ship', () => api.fboAction(s.id, 'ship')); }}
-                        className={btnSecondary + ' !py-1 !px-2.5 !text-xs text-emerald-700'}>✓ Отгружено</button>
-                    )}
-                    {!['SHIPPED', 'COMPLETED'].includes(s.status) && (
-                      <button disabled={!!busy} onClick={() => { if (confirm(`Отменить поставку ${s.number} (${s.clusterName})?${s.ozonOrderId ? ' Заявка будет отменена в Ozon,' : ''} ${s.boxes} кв. вернутся на склад.`)) run('cancel', () => api.fboAction(s.id, 'cancel')); }}
-                        className="text-xs text-slate-400 hover:text-red-600 px-1">Отменить</button>
-                    )}
-                  </div>
+
+                  {/* раскрыто: всё о поставке и действия */}
+                  {isOpen && (
+                    <div className="border-t border-slate-100 bg-slate-50/60 px-3 md:px-4 py-3 space-y-3 text-[13px]">
+                      <div className="sm:hidden">{idx < 4 ? <Steps s={s} /> : <span className={clsx('text-[11px] font-medium px-2 py-0.5 rounded-full', FBO_STATUS[s.status].cls)}>{FBO_STATUS[s.status].label}</span>}</div>
+                      {err && <div className="text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-2">{s.lastError}</div>}
+                      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+                        <dt className="text-slate-500">Слот</dt><dd className="tabular-nums">{slotFrom ? `${dayLabel(slotFrom)} ${hm(slotFrom)}–${slotTo ? hm(slotTo) : ''}` : '—'}</dd>
+                        <dt className="text-slate-500">Куда</dt><dd>{s.clusterName}{s.storageName && ` · склад ${s.storageName}`}</dd>
+                        {s.dropOffName && <><dt className="text-slate-500">Пункт отгрузки</dt><dd>{s.dropOffName}</dd></>}
+                        <dt className="text-slate-500">Заявка Ozon</dt><dd><span className="font-mono">{s.ozonOrderNumber ?? '—'}</span>{s.ozonStateLabel && <span className="text-slate-500"> · {s.ozonStateLabel}</span>}</dd>
+                        <dt className="text-slate-500">Поставка</dt><dd><Link to={`/stock/fbo/${s.id}`} className="font-mono text-brand-700 hover:underline">{s.number}</Link></dd>
+                      </dl>
+                      <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
+                        {s.items.map((it: any) => (
+                          <div key={it.name} className="flex items-center gap-3 px-2.5 py-1.5">
+                            <span className="flex-1 min-w-0 truncate">{it.name}</span>
+                            <span className="tabular-nums text-slate-600">{it.boxes} кор.</span>
+                            <span className="tabular-nums font-semibold w-16 text-right">{it.units} шт</span>
+                          </div>
+                        ))}
+                        <div className="flex items-center gap-3 px-2.5 py-1.5 bg-slate-50 font-semibold">
+                          <span className="flex-1">Итого</span><span className="tabular-nums">{s.boxes} кор.</span><span className="tabular-nums w-16 text-right">{s.units} шт</span>
+                        </div>
+                      </div>
+                      <p className="text-[12px] text-slate-500">
+                        {shipped ? `Отгружена${s.shippedAt ? ` ${new Date(s.shippedAt).toLocaleDateString('ru-RU')}` : ''} — кванты списаны со склада.`
+                          : 'Со склада спишется автоматически, когда Ozon примет поставку на пункте отгрузки (статус из Ozon обновляется сам).'}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {err && idx >= 2 && <button disabled={!!busy} onClick={() => run('auto', () => api.fboAuto(s.id))} className={btnPrimary + ' !py-1.5 !text-[13px]'}>Повторить</button>}
+                        {!err && !s.autoPrepare && (idx === 2 || idx === 3) && <button disabled={!!busy} onClick={() => run('auto', () => api.fboAuto(s.id))} className={btnSecondary + ' !py-1.5 !text-[13px]'}>Продолжить подготовку</button>}
+                        <button onClick={() => dl(`/stock/quant-labels.pdf?ids=${s.quantIds.join(',')}`)} className={btnSecondary + ' !py-1.5 !text-[13px]'}>Этикетки квантов</button>
+                        <button onClick={() => dl(`/stock/quant-codes.csv?ids=${s.quantIds.join(',')}`)} className={btnSecondary + ' !py-1.5 !text-[13px]'}>Коды ЧЗ</button>
+                        <span className="flex-1" />
+                        {!shipped && (
+                          <button disabled={!!busy} onClick={() => { if (confirm(`Отменить поставку ${s.number} (${s.clusterName})?${s.ozonOrderId ? ' Заявка будет отменена в Ozon,' : ''} ${s.boxes} кв. вернутся на склад.`)) run('cancel', () => api.fboAction(s.id, 'cancel')); }}
+                            className="text-[13px] font-medium text-red-600 hover:underline px-1">Отменить поставку</button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
           <p className="text-[11px] md:text-xs text-slate-500 px-1">
             Всё выполняется на сервере — страницу можно закрыть. Временные сбои Ozon (лимит запросов, номер поставки ещё не выдан) повторяются сами.
-            В общем PDF поставки идут по порядку слотов, перед каждой — страница-разделитель с кластером, слотом и номером заявки.
+            Стикеры скачиваются отдельным файлом на каждую поставку — с её кластером, слотом и составом в описании.
           </p>
+          {!allReady && ready.length > 0 && !groups.length && (
+            <div className="md:hidden fixed inset-x-0 bottom-0 z-30 bg-white border-t border-slate-200 px-4 pt-3 pb-[max(12px,env(safe-area-inset-bottom))]">
+              <button disabled={!!dlAllState} onClick={dlAll} className={btnSecondary + ' w-full !py-3 inline-flex items-center justify-center gap-2'}>
+                <IconDownload /> {dlAllState ?? `Скачать готовые стикеры (${ready.length} из ${progress.length})`}
+              </button>
+            </div>
+          )}
         </section>
       )}
       {cancelled > 0 && <p className="text-xs text-slate-400">Отменено поставок в этой отправке: {cancelled}</p>}

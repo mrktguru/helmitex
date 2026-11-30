@@ -5,7 +5,7 @@ import fontkit from '@pdf-lib/fontkit';
 import { FboShipment, Prisma } from '@prisma/client';
 import prisma from '../prisma/client';
 import { StockError, nextNumber } from './stock';
-import { DEFAULT_DROPOFF, OZON_DEFAULTS_KEY, OzonDefaults, defaultOzonSettings, getSetting } from './ozon';
+import { DEFAULT_DROPOFF, OZON_DEFAULTS_KEY, OZON_STATE_LABEL, OzonDefaults, defaultOzonSettings, getSetting } from './ozon';
 import { DRAFT_TTL_MS, book, createOzonDraft, createShipment, makeLabels, setCargoes } from './fbo';
 import { downloadFile } from './s3';
 
@@ -133,6 +133,7 @@ export async function getBatch(id: string) {
         quantIds: cargoes.map((c) => c.quantId),
         items: [...bySku.values()].map(({ quants: _q, ...v }) => v),
         limit, storages,
+        ozonStateLabel: s.ozonState ? OZON_STATE_LABEL[s.ozonState] ?? s.ozonState : null,
         draftExpiresAt: s.draftCreatedAt ? new Date(s.draftCreatedAt.getTime() + DRAFT_TTL_MS).toISOString() : null,
       };
     }),
