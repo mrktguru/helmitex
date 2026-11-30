@@ -79,7 +79,7 @@ function SlotPicker({ data, loading, week, sel, onSel, onWeek, onRefresh, disabl
         <button disabled={loading || week === 0} onClick={() => onWeek(week - 1)} className={btnSecondary + ' !py-1 !px-2.5'}>←</button>
         <span className="tabular-nums text-slate-700 min-w-[10rem] text-center">{data ? `${dayLabel(data.from)} — ${dayLabel(data.to)}` : 'Загружаю…'}</span>
         <button disabled={loading || week >= (data?.weeks ?? 4) - 1} onClick={() => onWeek(week + 1)} className={btnSecondary + ' !py-1 !px-2.5'}>→</button>
-        <span className="text-xs text-slate-500">неделя {week + 1} из {data?.weeks ?? 4}</span>
+        <span className="hidden sm:inline text-xs text-slate-500">неделя {week + 1} из {data?.weeks ?? 4}</span>
         <span className="flex-1" />
         <button disabled={loading} onClick={onRefresh} className="text-xs text-brand-700 hover:underline">{loading ? <Spin /> : '↻ обновить'}</button>
       </div>
@@ -96,7 +96,7 @@ function SlotPicker({ data, loading, week, sel, onSel, onWeek, onRefresh, disabl
                 </button>
               ))}
             </div>
-            <div className="grid grid-cols-3 gap-1.5">{cur?.slots.map((x) => btn(x, `${hm(x.from)}–${hm(x.to)}`))}</div>
+            <div className="grid grid-cols-4 gap-1.5">{cur?.slots.map((x) => btn(x, hm(x.from)))}</div>
           </div>
           {/* десктоп */}
           <div className="hidden md:block overflow-x-auto">
@@ -187,6 +187,9 @@ export default function FboBatch() {
   }, [b, now]);
   const progress = live.filter((s) => !UNBOOKED.includes(s.status) || s.autoPrepare);
   const cancelled = list.length - live.length;
+  const progSorted = [...progress].sort((x, y) => (x.timeslotFrom ?? x.autoSlot?.from ?? '').localeCompare(y.timeslotFrom ?? y.autoSlot?.from ?? '') || x.number.localeCompare(y.number));
+  // «Москва №1 / №2» — когда в кластере несколько поставок
+  const nInCluster = (s: any) => { const same = progSorted.filter((x) => x.clusterId === s.clusterId); return same.length > 1 ? `№${same.indexOf(s) + 1} · ` : ''; };
 
   useEffect(() => { if (!active || !groups.some((g) => g.key === active)) setActive(groups.find((g) => g.lead)?.key ?? groups[0]?.key ?? null); }, [groups.map((g) => g.key).join()]);
 
@@ -283,15 +286,15 @@ export default function FboBatch() {
           <div className="flex items-center gap-2">
             <i className="w-2.5 h-2.5 rounded-full flex-none" style={{ background: dot(g.key) }} />
             <b className="text-sm flex-1 truncate">{g.name}</b>
-            <span className="text-xs tabular-nums text-slate-500">{g.boxes} кор. · {g.units} шт</span>
+            <span className="text-xs tabular-nums text-slate-500">{g.boxes} кор.<span className="hidden sm:inline"> · {g.units} шт</span></span>
           </div>
           <div className="text-[11.5px] text-slate-500">
             {g.drafting ? <span className="text-brand-700"><Spin /> создаю черновик в Ozon…</span>
               : g.lead ? <span className="text-emerald-700">✓ черновик</span>
               : s0.lastError ? <span className="text-red-600">черновик не создан</span> : <span>ждёт черновика</span>}
-            {g.lead && <> · {g.direct ? 'прямая' : 'кросс-докинг'}{g.lead.dropOffName ? ` · ${g.lead.dropOffName}` : ''}</>}
-            {g.ships.length > 1 && <> · {g.ships.length} поставки: {g.ships.map((s: any) => s.boxes).join(' + ')} кор., один слот</>}
+            {g.lead && <span className="hidden lg:inline"> · {g.direct ? 'прямая' : 'кросс-докинг'}{g.lead.dropOffName ? ` · ${g.lead.dropOffName}` : ''}</span>}
           </div>
+          {g.ships.length > 1 && <div className="text-[11.5px] text-slate-600">→ {g.ships.length} поставки: {g.ships.map((s: any) => s.boxes).join(' + ')} кор., один слот на все</div>}
         </button>
         {g.ships.map((s: any) => s.limit ? (
           <div key={s.id} className="text-[12.5px] bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-2.5 py-2 space-y-1.5">
@@ -327,9 +330,12 @@ export default function FboBatch() {
           </div>
         )}
         <div className="flex items-center text-[13px] gap-2">
-          <span className="text-slate-500 flex-1">Слот</span>
-          {sel[g.key] ? <b className={on ? 'text-brand-700' : ''}>{slotLabel(sel[g.key]!)}</b> : <span className="text-amber-700 font-medium">не выбран</span>}
-          {sel[g.key] && <button onClick={() => setSel((m) => ({ ...m, [g.key]: null }))} className="text-slate-400 hover:text-slate-700" title="Снять выбор">✕</button>}
+          <button onClick={() => setActive(g.key)} className="flex-1 flex items-center gap-2 text-left">
+            <span className="text-slate-500 flex-1">Слот</span>
+            {sel[g.key] ? <b className="text-brand-700">{slotLabel(sel[g.key]!)}</b> : <span className="text-amber-700 font-medium">{on ? 'не выбран' : 'выбрать'}</span>}
+            {!on && <span className="lg:hidden text-slate-400">▾</span>}
+          </button>
+          {sel[g.key] && <button onClick={() => setSel((m) => ({ ...m, [g.key]: null }))} className={clsx('text-slate-400 hover:text-slate-700', !on && 'hidden lg:inline')} title="Снять выбор">✕</button>}
         </div>
         {withPicker && on && g.lead && !g.expired && (!g.direct || storage[g.key]) && (
           <div className="lg:hidden border-t pt-2.5">
@@ -337,7 +343,7 @@ export default function FboBatch() {
               onSel={(x) => setSel((m) => ({ ...m, [g.key]: x }))} onWeek={(w) => loadSlots(g, w)} onRefresh={() => loadSlots(g, weeks[g.key] ?? 0)} />
           </div>
         )}
-        <div className="flex justify-end">
+        <div className={clsx('justify-end', on ? 'flex' : 'hidden lg:flex')}>
           <button disabled={!!busy} onClick={() => {
             if (confirm(`Убрать «${g.name}» из отправки? ${g.ships.length > 1 ? 'Поставки будут отменены' : 'Поставка будет отменена'}, ${g.boxes} кв. вернутся на склад.`)) {
               run('cancel', async () => { for (const s of g.ships) await api.fboAction(s.id, 'cancel'); });
@@ -351,8 +357,26 @@ export default function FboBatch() {
 
   return (
     <div className="space-y-4 pb-24 lg:pb-4">
-      {/* Шапка */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      {/* Шапка: телефон — как экран приложения: заголовок шага и таймер */}
+      <div className="md:hidden flex items-center gap-2 -mt-1">
+        <Link to="/stock/fbo?tab=list" className="text-slate-500 text-xl leading-none px-1" aria-label="Назад">‹</Link>
+        <div className="flex-1 min-w-0">
+          <div className="font-bold text-[16px] leading-tight truncate">
+            {step === 1 ? `Слоты · ${groups.length} ${plural(groups.length, 'кластер', 'кластера', 'кластеров')}` : step === 2 ? 'Бронирую и готовлю' : `Отправка ${b.number}`}
+          </div>
+          <div className="text-[11.5px] text-slate-500 truncate">
+            {step === 1 ? (groups.some((g) => g.drafting) ? 'Создаю черновики Ozon…' : 'Черновики Ozon готовы')
+              : step === 2 ? `${ready.length} из ${progress.length} готовы`
+              : `${progress.length} ${plural(progress.length, 'поставка', 'поставки', 'поставок')} · ${readyBoxes} кор. · ${new Set(progress.map((x) => x.clusterId)).size} ${plural(new Set(progress.map((x) => x.clusterId)).size, 'кластер', 'кластера', 'кластеров')}`}
+          </div>
+        </div>
+        {left != null && groups.length > 0 && (
+          <span className={clsx('text-[11px] font-semibold px-2 py-1 rounded-full border font-mono', left < 300 ? 'bg-red-50 text-red-700 border-red-200' : 'bg-amber-50 text-amber-800 border-amber-200')}>
+            ⏱ {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
+          </span>
+        )}
+      </div>
+      <div className="hidden md:flex flex-wrap items-center gap-x-4 gap-y-2">
         <Link to="/stock/fbo?tab=list" className="text-slate-500 hover:text-slate-900 text-sm">← Отгрузки FBO</Link>
         <h2 className="text-xl font-semibold">Отправка <span className="font-mono text-base text-slate-500">{b.number}</span></h2>
         <div className="hidden md:flex items-center gap-2 text-sm">
@@ -382,7 +406,7 @@ export default function FboBatch() {
 
       {/* Откуда везём */}
       {groups.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 text-sm space-y-3">
+        <div className="md:bg-white md:border border-slate-200 rounded-xl px-1 md:px-4 md:py-2.5 text-[12.5px] md:text-sm space-y-3">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="text-slate-500">Откуда:</span>
             <b>{place.supplyType === 'DIRECT' ? 'прямая поставка на склад Ozon' : `кросс-докинг через ${place.dropOffName ?? '—'}`}</b>
@@ -398,7 +422,18 @@ export default function FboBatch() {
       {/* ── Слоты ── */}
       {groups.length > 0 && (
         <section className="space-y-3">
-          <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center gap-2 text-sm">
+          <div className="md:hidden bg-white border border-slate-200 rounded-xl p-2.5 space-y-1.5">
+            <div className="flex items-center gap-2 text-[13px]">
+              <span className="text-brand-700">⚡</span>
+              <span className="flex-1">Поставить <b>самые ранние</b> слоты везде</span>
+              <button onClick={earliest} className={btnSecondary + ' !py-1.5 !px-2.5 !text-xs'}>Применить</button>
+            </div>
+            <div className="flex items-center gap-2 text-[12px] text-slate-500 pl-5">
+              <span className="flex-1">{quickMsg || 'или один день для всех — одной машиной'}</span>
+              <button onClick={oneDay} className="text-brand-700 font-semibold">Один день</button>
+            </div>
+          </div>
+          <div className="hidden md:flex bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex-wrap items-center gap-2 text-sm">
             <span className="text-brand-700">⚡</span><span>Быстрый выбор:</span>
             <button onClick={earliest} className={btnSecondary + ' !py-1 !text-[13px]'}>Самые ранние везде</button>
             <button onClick={oneDay} className={btnSecondary + ' !py-1 !text-[13px]'}>Один день для всех</button>
@@ -423,15 +458,23 @@ export default function FboBatch() {
               ) : <p className="text-sm text-slate-500">Выберите кластер слева.</p>}
             </div>
           </div>
-          <div className="fixed lg:static inset-x-0 bottom-0 z-20 bg-white border-t lg:border lg:rounded-xl border-slate-200 px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2 shadow-[0_-8px_24px_-12px_rgba(15,23,42,.25)] lg:shadow-none">
-            <div className="text-sm flex-1 min-w-[200px]">
+          <div className="fixed lg:static inset-x-0 bottom-0 z-30 bg-white border-t lg:border lg:rounded-xl border-slate-200 px-4 pt-3 pb-[max(12px,env(safe-area-inset-bottom))] lg:py-3 flex flex-wrap items-center gap-x-4 gap-y-2 shadow-[0_-8px_24px_-12px_rgba(15,23,42,.25)] lg:shadow-none">
+            <div className="hidden lg:block text-sm flex-1 min-w-[200px]">
               <b>{chosenShips} {plural(chosenShips, 'поставка', 'поставки', 'поставок')} · {chosenBoxes} кор.</b>
               <span className="text-slate-500"> · слот выбран в {chosen.length} из {groups.length} {plural(groups.length, 'кластера', 'кластеров', 'кластеров')}</span>
               <div className="text-xs text-slate-500">После брони грузоместа и стикеры готовятся автоматически. Кластеры без слота останутся здесь.</div>
             </div>
-            <button disabled={!chosenShips || !!busy} onClick={bookAll} className={btnPrimary + ' w-full sm:w-auto'}>
+            <button disabled={!chosenShips || !!busy} onClick={bookAll} className={btnPrimary + ' hidden lg:inline-flex'}>
               {busy === 'book' ? 'Запускаю…' : `Забронировать и подготовить${chosenShips ? ` (${chosenShips})` : ''}`}
             </button>
+            <div className="lg:hidden w-full space-y-1.5">
+              <button disabled={!chosenShips || !!busy} onClick={bookAll} className={btnPrimary + ' w-full !py-3 !text-[15px]'}>
+                {busy === 'book' ? 'Запускаю…' : chosenShips ? `Забронировать ${chosenShips} ${plural(chosenShips, 'поставку', 'поставки', 'поставок')}` : 'Выберите слоты'}
+              </button>
+              <div className="text-[11px] text-center text-slate-500">
+                {chosen.length < groups.length && chosenShips ? `слот выбран в ${chosen.length} из ${groups.length} · ` : ''}после брони сразу передаются грузоместа и выпускаются стикеры
+              </div>
+            </div>
           </div>
         </section>
       )}
@@ -439,7 +482,69 @@ export default function FboBatch() {
       {/* ── Бронь, подготовка, стикеры ── */}
       {progress.length > 0 && (
         <section className="space-y-3">
-          <div className={clsx('rounded-2xl p-4 flex flex-wrap items-center gap-3', ready.length === progress.length ? 'bg-brand-600 text-white' : 'bg-white border border-slate-200')}>
+          {/* телефон */}
+          {ready.length === progress.length ? (
+            <div className="md:hidden rounded-2xl bg-brand-600 text-white p-4 space-y-3">
+              <div className="text-sm opacity-80">Все стикеры готовы</div>
+              <div className="text-2xl font-bold tabular-nums">{readyBoxes} {plural(readyBoxes, 'стикер', 'стикера', 'стикеров')}</div>
+              <div className="grid grid-cols-2 gap-2">
+                <button onClick={() => dl(`/stock/fbo/batches/${id}/labels.pdf`)} className="rounded-xl py-2.5 bg-white text-brand-700 font-semibold text-sm">⬇ PDF всех</button>
+                <button onClick={() => dl(`/stock/fbo/batches/${id}/labels.pdf`)} className="rounded-xl py-2.5 bg-brand-700 text-white font-semibold text-sm">Поделиться</button>
+              </div>
+            </div>
+          ) : (
+            <div className="md:hidden"><div className="h-2 rounded bg-slate-200 overflow-hidden"><i className="block h-full bg-brand-500 transition-all" style={{ width: `${(ready.length / progress.length) * 100}%` }} /></div></div>
+          )}
+          <div className="md:hidden space-y-2">
+            {progSorted.map((s) => {
+              const idx = STEP_IDX[s.status] ?? 0;
+              const err = !!s.lastError && !s.autoPrepare && idx < 4;
+              const slotFrom = s.timeslotFrom ?? s.autoSlot?.from;
+              const done = idx >= 4;
+              return (
+                <div key={s.id} className={clsx('bg-white border rounded-xl p-3', err ? 'border-red-200 bg-red-50/40' : 'border-slate-200')}>
+                  <div className="flex items-center gap-2">
+                    <i className="w-2.5 h-2.5 rounded-full flex-none" style={{ background: dot(s.clusterId) }} />
+                    <Link to={`/stock/fbo/${s.id}`} className="text-sm flex-1 min-w-0 truncate"><b>{s.clusterName}</b>{nInCluster(s) && <span className="text-slate-500"> {nInCluster(s).replace(' · ', '')}</span>}</Link>
+                    {!done && <Steps s={s} />}
+                    {done && s.status !== 'LABELS_READY' && <span className={clsx('text-[11px] font-medium px-2 py-0.5 rounded-full', FBO_STATUS[s.status].cls)}>{FBO_STATUS[s.status].label}</span>}
+                  </div>
+                  <div className="flex items-center gap-2 mt-1.5 text-[12px] min-h-[32px]">
+                    <span className={clsx('flex-1 min-w-0', err ? 'text-red-700' : done ? 'text-slate-500' : 'text-slate-500')}>
+                      {s.autoPrepare ? <><Spin /> {RUN_TEXT[Math.min(idx, 3)]}{s.autoTries > 0 && <span className="text-amber-700"> · повтор {s.autoTries}</span>}</>
+                        : err ? <>{s.boxes} кор. · {s.lastError}</>
+                        : <>{slotFrom ? `${dayLabel(slotFrom)} ${hm(slotFrom)}` : '—'} · <b className="text-slate-700">{s.boxes} кор.</b>{s.ozonOrderNumber && <span className="font-mono"> · {s.ozonOrderNumber}</span>}</>}
+                    </span>
+                    {err && idx >= 2 && <button disabled={!!busy} onClick={() => run('auto', () => api.fboAuto(s.id))} className={btnPrimary + ' !py-1 !px-2.5 !text-xs'}>Повторить</button>}
+                    {!err && !s.autoPrepare && (idx === 2 || idx === 3) && <button disabled={!!busy} onClick={() => run('auto', () => api.fboAuto(s.id))} className={btnSecondary + ' !py-1 !px-2.5 !text-xs'}>Продолжить</button>}
+                    {s.labelS3Key && <button onClick={() => dl(`/stock/fbo/${s.id}/labels.pdf`)} className="w-9 h-9 grid place-items-center rounded-xl bg-slate-100 text-slate-700" aria-label="Стикеры поставки">⬇</button>}
+                    {s.status === 'LABELS_READY' && (
+                      <button disabled={!!busy} onClick={() => { if (confirm(`Отгрузить ${s.boxes} ${plural(s.boxes, 'коробку', 'коробки', 'коробок')} в ${s.clusterName}? Кванты будут списаны со склада.`)) run('ship', () => api.fboAction(s.id, 'ship')); }}
+                        className="w-9 h-9 grid place-items-center rounded-xl bg-emerald-50 text-emerald-700 font-bold" aria-label="Отгружено">✓</button>
+                    )}
+                    {!['SHIPPED', 'COMPLETED'].includes(s.status) && (
+                      <button disabled={!!busy} onClick={() => { if (confirm(`Отменить поставку ${s.number} (${s.clusterName})?${s.ozonOrderId ? ' Заявка будет отменена в Ozon,' : ''} ${s.boxes} кв. вернутся на склад.`)) run('cancel', () => api.fboAction(s.id, 'cancel')); }}
+                        className="w-9 h-9 grid place-items-center rounded-xl text-slate-400" aria-label="Отменить поставку">⋯</button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            <div className="grid grid-cols-2 gap-2">
+              <button onClick={() => dl(`/stock/quant-labels.pdf?fboBatch=${id}`)} className={btnSecondary + ' !text-xs'}>Этикетки квантов</button>
+              <button onClick={() => dl(`/stock/quant-codes.csv?fboBatch=${id}`)} className={btnSecondary + ' !text-xs'}>Коды ЧЗ (CSV)</button>
+            </div>
+            {ready.length < progress.length && !groups.length && (
+              <div className="fixed inset-x-0 bottom-0 z-30 bg-white border-t border-slate-200 px-4 pt-3 pb-[max(12px,env(safe-area-inset-bottom))]">
+                <button disabled={!ready.length} onClick={() => dl(`/stock/fbo/batches/${id}/labels.pdf`)} className={btnSecondary + ' w-full !py-3'}>
+                  ⬇ Скачать стикеры ({ready.length} из {progress.length} готовы)
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* десктоп */}
+          <div className={clsx('hidden md:flex rounded-2xl p-4 flex-wrap items-center gap-3', ready.length === progress.length ? 'bg-brand-600 text-white' : 'bg-white border border-slate-200')}>
             <div className="flex-1 min-w-[220px]">
               <div className={clsx('text-sm', ready.length === progress.length ? 'opacity-80' : 'text-slate-500')}>
                 {ready.length === progress.length ? 'Все стикеры готовы' : `Готово ${ready.length} из ${progress.length} ${plural(progress.length, 'поставки', 'поставок', 'поставок')}`}
@@ -457,8 +562,8 @@ export default function FboBatch() {
             </div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
-            {progress.sort((x, y) => (x.timeslotFrom ?? x.autoSlot?.from ?? '').localeCompare(y.timeslotFrom ?? y.autoSlot?.from ?? '') || x.number.localeCompare(y.number)).map((s) => {
+          <div className="hidden md:block bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
+            {progSorted.map((s) => {
               const idx = STEP_IDX[s.status] ?? 0;
               const err = !!s.lastError && !s.autoPrepare && idx < 4;
               const slotFrom = s.timeslotFrom ?? s.autoSlot?.from;
@@ -497,7 +602,7 @@ export default function FboBatch() {
               );
             })}
           </div>
-          <p className="text-xs text-slate-500">
+          <p className="text-[11px] md:text-xs text-slate-500 px-1">
             Всё выполняется на сервере — страницу можно закрыть. Временные сбои Ozon (лимит запросов, номер поставки ещё не выдан) повторяются сами.
             В общем PDF поставки идут по порядку слотов, перед каждой — страница-разделитель с кластером, слотом и номером заявки.
           </p>

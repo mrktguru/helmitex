@@ -94,16 +94,16 @@ export default function StockFboList() {
         <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">Ozon API не настроен на сервере (OZON_CLIENT_ID / OZON_API_KEY).</p>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex md:flex-wrap items-center gap-2 overflow-x-auto -mx-1 px-1 pb-0.5">
         {FILTERS.map(([k, l]) => (
           <button key={k} onClick={() => setFilter(k)}
-            className={clsx('px-3 py-1 rounded-full text-[13px] font-semibold border', filter === k ? 'bg-brand-600 text-white border-brand-600' : k === 'action' && counts2.action ? 'border-red-300 text-red-700 bg-white' : 'border-slate-300 text-slate-700 bg-white')}>
+            className={clsx('flex-none px-3 py-1 rounded-full text-[13px] font-semibold border', filter === k ? 'bg-brand-600 text-white border-brand-600' : k === 'action' && counts2.action ? 'border-red-300 text-red-700 bg-white' : 'border-slate-300 text-slate-700 bg-white')}>
             {l}{counts2[k] ? <span className="opacity-70"> · {counts2[k]}</span> : null}
           </button>
         ))}
         <div className="flex-1" />
-        <button disabled={syncing} onClick={refresh} className={btnSecondary}>{syncing ? 'Обновляю из Ozon…' : 'Обновить статусы из Ozon'}</button>
-        <button onClick={() => setShowManual((v) => !v)} className={btnSecondary}>{showManual ? 'Скрыть ручную' : '+ Поставка вручную'}</button>
+        <button disabled={syncing} onClick={refresh} className={btnSecondary + ' flex-none'}>{syncing ? 'Обновляю…' : '↻ Статусы Ozon'}</button>
+        <button onClick={() => setShowManual((v) => !v)} className={btnSecondary + ' flex-none'}>{showManual ? 'Скрыть ручную' : '+ Поставка вручную'}</button>
       </div>
       {showManual && <div className="bg-white rounded-xl border p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -167,7 +167,38 @@ export default function StockFboList() {
         {error && <p className="text-sm text-red-600">{error}</p>}
       </div>}
 
-      <div className="bg-white rounded-xl border overflow-x-auto">
+      {/* телефон: карточки по дням отгрузки */}
+      <div className="md:hidden space-y-3">
+        {!list ? <p className="p-4 text-slate-500">Загрузка…</p> : shown.length === 0 ? <p className="p-4 text-slate-500">Поставок нет.</p> : byDay.map(([day, rows]) => (
+          <div key={day}>
+            <div className="flex items-baseline gap-2 mb-1.5 px-1">
+              <b className="text-[11px] uppercase tracking-wider text-slate-500">{day}</b>
+              <span className="text-[11px] text-slate-400">{rows.reduce((t, x) => t + x.boxes, 0)} кор.</span>
+            </div>
+            <div className="space-y-2">
+              {rows.map((s) => {
+                const act = needsAction(s);
+                return (
+                  <button key={s.id} onClick={() => navigate(`/stock/fbo/${s.id}`)} className={clsx('w-full text-left bg-white border rounded-xl p-3 flex items-center gap-3', act ? 'border-red-200' : 'border-slate-200')}>
+                    <i className={clsx('w-1.5 self-stretch rounded', s.status === 'LABELS_READY' ? 'bg-indigo-400' : act ? 'bg-red-400' : isActive(s) ? 'bg-brand-400' : 'bg-slate-200')} />
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-semibold truncate">{s.clusterName ?? '—'}{s.timeslotFrom && ` · ${s.timeslotFrom.slice(11, 16)}`}</div>
+                      <div className={clsx('text-[11.5px] truncate', act ? 'text-red-600' : 'text-slate-500')}>
+                        {s.boxes} кор. · {act ? (s.lastError ?? 'нужен слот') : (s.autoPrepare || s.autoDraft) ? 'автопилот…' : s.ozonStateLabel ?? s.number}
+                      </div>
+                    </div>
+                    <span className={clsx('text-[11px] font-medium px-2 py-0.5 rounded-full whitespace-nowrap', FBO_STATUS[s.status].cls)}>{FBO_STATUS[s.status].label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {rows[0]?.batch && rows.every((x) => x.batch?.id === rows[0].batch.id) && (
+              <Link to={`/stock/fbo/batch/${rows[0].batch.id}`} className="block text-[12px] text-brand-700 px-1 mt-1">отправка {rows[0].batch.number} — слоты и все стикеры →</Link>
+            )}
+          </div>
+        ))}
+      </div>
+      <div className="hidden md:block bg-white rounded-xl border overflow-x-auto">
         {!list ? <p className="p-6 text-slate-500">Загрузка…</p> : shown.length === 0 ? <p className="p-6 text-slate-500">Поставок нет.</p> : (
           <table className="w-full text-sm tabular-nums">
             <thead>

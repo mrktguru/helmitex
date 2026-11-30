@@ -130,30 +130,32 @@ export default function FboPlan() {
   if (!data) return <div className="p-4"><p className="text-red-600 mb-3">{error || 'Нет данных'}</p><button onClick={() => load(true)} className={btnSecondary}>Повторить</button></div>;
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 pb-28 md:pb-0">
       {situation.length > 0 && (
         <div>
           <div className="flex flex-wrap items-baseline gap-x-2 mb-1.5 px-0.5">
             <b className="text-sm">Ситуация по кластерам</b>
-            <span className="text-xs text-slate-500">все SKU · остаток на складах Ozon, в пути, продажи · нажмите, чтобы оставить только этот кластер</span>
+            <span className="hidden md:inline text-xs text-slate-500">все SKU · остаток на складах Ozon, в пути, продажи · нажмите, чтобы оставить только этот кластер</span>
             {only && <button onClick={() => setOnly(null)} className="text-xs text-brand-700 hover:underline">показать все</button>}
           </div>
           <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
             {situation.map((c) => (
               <button key={c.id} onClick={() => setOnly(only === c.id ? null : c.id)}
-                className={clsx('flex-none w-[150px] text-left bg-white border rounded-xl p-2.5 space-y-1', only === c.id ? 'border-brand-500 ring-2 ring-brand-500' : 'border-slate-200 hover:border-slate-300', only && only !== c.id && 'opacity-50')}>
-                <div className="text-[12.5px] font-semibold truncate" title={c.name}>{c.name}</div>
+                className={clsx('flex-none w-[112px] md:w-[150px] text-left bg-white border rounded-xl p-2 md:p-2.5 space-y-1', only === c.id ? 'border-brand-500 ring-2 ring-brand-500' : 'border-slate-200 hover:border-slate-300', only && only !== c.id && 'opacity-50')}>
+                <div className="text-[11.5px] md:text-[12.5px] font-semibold truncate" title={c.name}>{c.name}</div>
                 <div className="flex items-baseline gap-1">
-                  <span className={clsx('text-2xl font-bold tabular-nums', daysCls(c.days))}>{c.days == null ? '—' : Math.min(c.days, 999)}</span>
-                  <span className="text-[11px] text-slate-500">дн. запаса</span>
+                  <span className={clsx('text-lg md:text-2xl font-bold tabular-nums leading-tight', daysCls(c.days))}>{c.days == null ? '—' : Math.min(c.days, 999)}</span>
+                  <span className="text-[10px] md:text-[11px] text-slate-500">дн.<span className="hidden md:inline"> запаса</span></span>
                 </div>
-                <div className="h-1.5 rounded bg-slate-100 overflow-hidden"><i className={clsx('block h-full', daysBg(c.days))} style={{ width: `${Math.min(100, ((c.days ?? 0) / 60) * 100)}%` }} /></div>
-                <div className="text-[11.5px] tabular-nums leading-snug space-y-px">
+                {/* телефон: одна строка — остаток и в пути */}
+                <div className="md:hidden text-[10.5px] text-slate-500 tabular-nums truncate">{fmtQty(c.stock, 0)} шт{c.transit > 0 && <span className="text-sky-700"> +{fmtQty(c.transit, 0)}</span>}</div>
+                <div className="hidden md:block h-1.5 rounded bg-slate-100 overflow-hidden"><i className={clsx('block h-full', daysBg(c.days))} style={{ width: `${Math.min(100, ((c.days ?? 0) / 60) * 100)}%` }} /></div>
+                <div className="hidden md:block text-[11.5px] tabular-nums leading-snug space-y-px">
                   <div className="flex"><span className="flex-1 text-slate-500">на Ozon</span><b>{fmtQty(c.stock, 0)}</b></div>
                   <div className="flex"><span className="flex-1 text-slate-500">в пути</span><b className={c.transit ? 'text-sky-700' : 'text-slate-300'}>{c.transit ? fmtQty(c.transit, 0) : '—'}</b></div>
                   <div className="flex"><span className="flex-1 text-slate-500">продаж/день</span><b>{fmtQty(c.ads, 1)}</b></div>
                 </div>
-                <div className="border-t border-slate-100 pt-1 flex items-center text-[12px] tabular-nums">
+                <div className="hidden md:flex border-t border-slate-100 pt-1 items-center text-[12px] tabular-nums">
                   <span className="flex-1 text-slate-500">реком. {c.rec} кв.</span>
                   {c.picked ? <b className="text-brand-700">{c.picked} кв.</b> : <span className="text-slate-300">0</span>}
                 </div>
@@ -162,7 +164,18 @@ export default function FboPlan() {
           </div>
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-3 bg-white border border-slate-200 rounded-xl px-4 py-3">
+      {/* телефон: горизонт, рекомендация, обновление — лентой */}
+      <div className="md:hidden flex gap-1.5 overflow-x-auto -mx-1 px-1 pb-0.5">
+        {HORIZONS.map((x) => (
+          <button key={x} onClick={() => setH(x)} className={clsx('flex-none px-3 py-1.5 rounded-full text-[13px] font-semibold border', h === x ? 'bg-brand-600 text-white border-brand-600' : 'bg-white border-slate-300 text-slate-700')}>{x} дн.</button>
+        ))}
+        <button onClick={() => fill(skus, 'rec')} className="flex-none px-3 py-1.5 rounded-full text-[13px] font-semibold border bg-white border-slate-300 text-brand-700">⚡ По рекомендации</button>
+        <button onClick={() => fill(skus, 'zero')} className="flex-none px-3 py-1.5 rounded-full text-[13px] font-semibold border bg-white border-slate-300 text-slate-500">Обнулить</button>
+        <button disabled={loading} onClick={() => load(true)} className="flex-none px-3 py-1.5 rounded-full text-[13px] font-semibold border bg-white border-slate-300 text-slate-600">
+          {loading ? 'Обновляю…' : `↻ Ozon ${new Date(data.updatedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`}
+        </button>
+      </div>
+      <div className="hidden md:flex flex-wrap items-center gap-3 bg-white border border-slate-200 rounded-xl px-4 py-3">
         <span className="text-sm text-slate-500">Запас на</span>
         <div className="inline-flex border border-slate-200 rounded-lg overflow-hidden">
           {HORIZONS.map((x) => (
@@ -196,11 +209,11 @@ export default function FboPlan() {
             const lack = v ? Math.max(0, total - v.inStock) : 0;
             return (
               <section key={s.itemId} className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="flex flex-wrap items-center gap-3 px-4 py-2.5 bg-slate-50/80 border-b border-slate-200">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 md:px-4 py-2 md:py-2.5 bg-slate-50/80 border-b border-slate-200">
                   <button onClick={() => toggle(s.itemId)} className="flex items-center gap-2 text-left min-w-0" aria-expanded={!isCol}>
                     <span className="text-slate-400 w-3">{isCol ? '▸' : '▾'}</span>
                     <span className="font-semibold truncate">{s.name}</span>
-                    <span className="font-mono text-xs text-slate-400">{s.offerId}</span>
+                    <span className="hidden sm:inline font-mono text-xs text-slate-400">{s.offerId}</span>
                   </button>
                   {deficit > 0 && <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-red-50 text-red-700">дефицит в {deficit} кл.</span>}
                   <div className="flex-1" />
@@ -210,16 +223,52 @@ export default function FboPlan() {
                     </select>
                   )}
                   {v ? (
-                    <span className="text-xs text-slate-500 tabular-nums">
-                      на складе <b className="text-slate-800">{v.inStock}</b> кв. по {v.units} шт{s.loose > 0 && ` · россыпью ${fmtQty(s.loose, 0)} шт`}
+                    <span className="text-[11px] md:text-xs text-slate-500 tabular-nums">
+                      склад <b className="text-slate-800">{v.inStock}</b> кв. × {v.units}<span className="hidden md:inline"> шт</span>{s.loose > 0 && <span className="hidden md:inline"> · россыпью {fmtQty(s.loose, 0)} шт</span>}
                     </span>
                   ) : <Link to={`/stock/catalog/${s.itemId}`} className="text-xs text-red-600 hover:underline">нет варианта кванта</Link>}
-                  <span className={clsx('text-sm tabular-nums', total ? 'font-semibold' : 'text-slate-400')}>к отгрузке {total} кв.</span>
+                  <span className={clsx('hidden md:inline text-sm tabular-nums', total ? 'font-semibold' : 'text-slate-400')}>к отгрузке {total} кв.</span>
                   {lack > 0 && <span className="text-xs text-amber-700">не хватает {lack} кв.</span>}
                 </div>
                 {!isCol && (
                   <>
-                    <div className="overflow-x-auto">
+                    {/* телефон: строка кластера — запас, кванты; под ней остаток, в пути, продажи, рекомендация */}
+                    <div className="md:hidden divide-y divide-slate-100">
+                      {s.rows.filter((r: any) => !only || r.clusterId === only).map((r: any) => {
+                        const k = key(s, r);
+                        const q = get(s, r);
+                        const rec = recommend(s, r);
+                        const sells = r.ads > 0.04;
+                        const after = sells && q ? Math.round((r.stock + r.transit + q * (v?.units ?? 0)) / r.ads) : null;
+                        return (
+                          <div key={k} className={clsx('px-3 py-2', q > 0 && 'bg-brand-50/60')}>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[13px] font-semibold flex-1 min-w-0 truncate">{r.clusterName}</span>
+                              <span className={clsx('text-[13px] font-bold tabular-nums', sells ? daysCls(r.idc) : 'text-slate-300')}>
+                                {sells ? `${Math.min(r.idc, 999)} дн.` : '—'}{after != null && <span className={clsx('font-semibold', daysCls(after))}> → {Math.min(after, 999)}</span>}
+                              </span>
+                              <span className="inline-flex items-center border border-slate-200 rounded-lg overflow-hidden bg-white">
+                                <button onClick={() => set(k, Math.max(0, q - 1))} className="w-8 h-8 text-slate-500 text-lg leading-none" aria-label="Меньше">−</button>
+                                <input value={q || ''} placeholder="0" inputMode="numeric"
+                                  onChange={(e) => set(k, Math.min(999, Number(e.target.value.replace(/\D/g, '')) || 0))}
+                                  className="w-8 text-center font-bold outline-none bg-transparent tabular-nums" aria-label={`Квантов в ${r.clusterName}`} />
+                                <button onClick={() => set(k, q + 1)} className="w-8 h-8 text-slate-500 text-lg leading-none" aria-label="Больше">+</button>
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2.5 text-[11px] text-slate-500 tabular-nums mt-0.5">
+                              <span>на Ozon <b className="text-slate-700">{fmtQty(r.stock, 0)}</b></span>
+                              {r.transit > 0 && <span className="text-sky-700">в пути <b>{fmtQty(r.transit, 0)}</b></span>}
+                              <span>{fmtQty(r.ads, 1)}/день</span>
+                              <span className="flex-1" />
+                              {rec > 0
+                                ? <button onClick={() => set(k, rec)} className={clsx('px-1.5 py-0.5 rounded border', q === rec ? 'border-brand-300 text-brand-700' : 'border-slate-300 text-slate-600')}>реком. {rec}</button>
+                                : <span className="text-slate-300">реком. 0</span>}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="hidden md:block overflow-x-auto">
                       <table className="w-full text-sm tabular-nums">
                         <thead>
                           <tr className="text-left text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-100">
@@ -297,7 +346,20 @@ export default function FboPlan() {
           })}
         </div>
 
-        <aside className="bg-white border border-slate-200 rounded-xl p-4 space-y-3 xl:sticky xl:top-4">
+        {/* телефон: корзина — закреплённая панель внизу */}
+        <div className="md:hidden fixed inset-x-0 bottom-0 z-30 bg-white border-t border-slate-200 px-4 pt-2.5 pb-[max(14px,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_-12px_rgba(15,23,42,.25)]">
+          {cart.shortage.length > 0 && (
+            <div className="text-[12px] text-amber-800 mb-2">Не хватает квантов: {cart.shortage.map((x) => `${x.v.name} — нужно ${x.q}, есть ${x.v.inStock}`).join('; ')}. <Link to="/stock/quant/new" className="underline">Собрать</Link></div>
+          )}
+          <div className="flex items-center gap-3">
+            <div className="flex-1 min-w-0">
+              <div className="font-bold tabular-nums">{cart.boxes} кор.</div>
+              <div className="text-[11px] text-slate-500 truncate">{cart.list.length} {cart.list.length === 1 ? 'кластер' : cart.list.length < 5 && cart.list.length > 0 ? 'кластера' : 'кластеров'} · {cart.supplies} {cart.supplies === 1 ? 'поставка' : cart.supplies < 5 && cart.supplies > 0 ? 'поставки' : 'поставок'}</div>
+            </div>
+            <button disabled={busy || !cart.boxes || cart.shortage.length > 0} onClick={create} className={btnPrimary}>{busy ? 'Резервирую…' : 'Выбрать слоты →'}</button>
+          </div>
+        </div>
+        <aside className="hidden md:block bg-white border border-slate-200 rounded-xl p-4 space-y-3 xl:sticky xl:top-4">
           <h3 className="font-semibold">Корзина поставок</h3>
           <div className="tabular-nums"><span className="text-2xl font-bold">{cart.boxes}</span> <span className="text-sm text-slate-500">коробок · {cart.supplies} поставок · {cart.list.length} кластеров</span></div>
           {cart.list.length === 0 ? <p className="text-sm text-slate-500">Пусто. Укажите количество квантов или нажмите «Рекоменд.» в нужных строках.</p> : cart.list.map((g) => (
