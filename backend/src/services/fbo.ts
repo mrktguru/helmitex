@@ -338,7 +338,7 @@ export async function getTimeslots(id: string, storageWarehouseId?: string | nul
   expect(s, 'OZON_DRAFT');
   draftAlive(s);
   const ymd = (d: Date) => d.toISOString().slice(0, 10);
-  const r = await fetchSlots(s, id, storageWarehouseId, ymd(new Date()), ymd(new Date(Date.now() + 28 * 86400_000)));
+  const r = await fetchSlots(s, id, storageWarehouseId, ymd(new Date()), ymd(new Date(Date.now() + 27 * 86400_000)));
   return { ...r, fetchedAt: new Date().toISOString() };
 }
 
