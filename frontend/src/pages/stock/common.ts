@@ -55,6 +55,7 @@ export const FBO_STATUS: Record<string, { label: string; cls: string }> = {
   LABELS_READY: { label: 'Ожидает отгрузки', cls: 'bg-indigo-100 text-indigo-800' },
   SHIPPED: { label: 'Отгружена', cls: 'bg-green-100 text-green-800' },
   COMPLETED: { label: 'Принята Ozon', cls: 'bg-green-200 text-green-900' },
+  REJECTED: { label: 'Отказано Ozon', cls: 'bg-red-100 text-red-800' },
   CANCELLED: { label: 'Отменена', cls: 'bg-slate-100 text-slate-400' },
 };
 

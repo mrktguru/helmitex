@@ -1,4 +1,4 @@
-import { FboStatus } from '@prisma/client';
+import { FboStatus, Prisma } from '@prisma/client';
 import prisma from '../prisma/client';
 import { StockError, consume, nextDocNumber, nextNumber } from './stock';
 import { OzonRateLimitError, ozon, ozonCall, ozonGetFile, poll } from './ozon';
@@ -24,7 +24,7 @@ type Shipment = Awaited<ReturnType<typeof load>>;
 
 const STATUS_LABEL: Record<FboStatus, string> = {
   DRAFT: 'кванты подобраны', OZON_DRAFT: 'черновик в Ozon', BOOKED: 'слот забронирован', CARGOES_SET: 'грузоместа переданы',
-  LABELS_READY: 'ожидает отгрузки', SHIPPED: 'отгружена', COMPLETED: 'принята Ozon', CANCELLED: 'отменена',
+  LABELS_READY: 'ожидает отгрузки', SHIPPED: 'отгружена', COMPLETED: 'принята Ozon', REJECTED: 'отказано Ozon', CANCELLED: 'отменена',
 };
 
 function expect(s: Shipment, ...allowed: FboStatus[]) {
@@ -457,7 +457,8 @@ export async function makeLabels(id: string) {
 // 7. Отгрузка: кванты списываются со склада документом «Отгрузка»
 export async function ship(id: string, userId: string) {
   const s = await load(id);
-  expect(s, 'LABELS_READY', 'CARGOES_SET', 'BOOKED');
+  expect(s, 'LABELS_READY', 'CARGOES_SET', 'BOOKED', 'REJECTED');
+  if (s.returnedAt) throw new StockError('Кванты этой поставки уже возвращены на склад');
   return prisma.$transaction(async (tx) => {
     const doc = await tx.stockDoc.create({
       data: {
@@ -479,6 +480,7 @@ export async function ship(id: string, userId: string) {
 export async function cancelShipment(id: string) {
   const s = await load(id);
   if (s.status === 'SHIPPED' || s.status === 'COMPLETED') throw new StockError('Поставка уже отгружена — отменить нельзя');
+  if (s.status === 'REJECTED') throw new StockError('Ozon отказал в приёмке — верните кванты на склад кнопкой в поставке');
   if (s.status === 'CANCELLED') return s;
   try {
     if (s.ozonOrderId && s.ozonState !== 'CANCELLED') {
@@ -494,6 +496,25 @@ export async function cancelShipment(id: string) {
     ]);
     return load(id);
   } catch (e) { return fail(id, e); }
+}
+
+// После отказа Ozon коробки вернулись: кванты снова на складе, списание (если было) сторнируется
+export async function returnRejected(id: string) {
+  const s = await load(id);
+  expect(s, 'REJECTED');
+  if (s.returnedAt) throw new StockError('Кванты этой поставки уже возвращены на склад');
+  await prisma.$transaction(async (tx) => {
+    if (s.stockDocId) {
+      const doc = await tx.stockDoc.findUnique({ where: { id: s.stockDocId }, include: { moves: true } });
+      if (doc?.status === 'POSTED') {
+        for (const m of doc.moves) await tx.stockMove.create({ data: { docId: doc.id, lotId: m.lotId, state: m.state, qty: -m.qty } });
+        await tx.stockDoc.update({ where: { id: doc.id }, data: { status: 'CANCELLED', comment: `${doc.comment ?? ''} · отказ Ozon, возврат на склад` } });
+      }
+    }
+    await tx.quant.updateMany({ where: { id: { in: s.cargoes.map((c) => c.quantId) }, status: { in: ['RESERVED', 'SHIPPED'] } }, data: { status: 'ASSEMBLED' } });
+    await tx.fboShipment.update({ where: { id }, data: { returnedAt: new Date(), lastError: null } });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  return load(id);
 }
 
 // Обновление статуса заявки из Ozon
@@ -533,8 +554,16 @@ async function applyOrder(s: Shipment, o: any) {
       else if (s.lastError?.startsWith(SUPPLY_SHORT)) await prisma.fboShipment.update({ where: { id }, data: { lastError: null } });
     } catch (e) { console.warn('[fbo sync] bundle', s.number, (e as Error).message); }
   }
+  // Ozon отказал в приёмке на точке отгрузки (бывает и после «принята») — поставка не поедет.
+  // Остатки не трогаем: где коробки, знает только человек; вернуть на склад — кнопкой (returnRejected)
+  if (o.state === 'REJECTED_AT_SUPPLY_WAREHOUSE' && ['BOOKED', 'CARGOES_SET', 'LABELS_READY', 'SHIPPED'].includes(s.status)) {
+    await prisma.fboShipment.update({ where: { id }, data: { status: 'REJECTED', autoPrepare: false, autoDraft: false } });
+    console.log(`[fbo sync] ${s.number}: Ozon отказал в приёмке`);
+    return;
+  }
   // Ozon уже принял груз, а у нас поставка не отгружена — списываем кванты сами
-  if (SHIPPED_STATES.includes(o.state) && ['BOOKED', 'CARGOES_SET', 'LABELS_READY'].includes(s.status)) {
+  // (REJECTED — если Ozon передумал после отказа и кванты ещё не возвращены)
+  if (SHIPPED_STATES.includes(o.state) && (['BOOKED', 'CARGOES_SET', 'LABELS_READY'].includes(s.status) || (s.status === 'REJECTED' && !s.returnedAt))) {
     await ship(id, s.userId);
   }
   if (o.state === 'COMPLETED') {
@@ -554,7 +583,7 @@ const SHIPPED_STATES = ['ACCEPTED_AT_SUPPLY_WAREHOUSE', 'IN_TRANSIT', 'ACCEPTANC
 // Фоновая синхронизация всех активных поставок
 export async function syncAllShipments(): Promise<void> {
   const active = await prisma.fboShipment.findMany({
-    where: { ozonOrderId: { not: null }, status: { notIn: ['CANCELLED', 'COMPLETED'] } },
+    where: { ozonOrderId: { not: null }, status: { notIn: ['CANCELLED', 'COMPLETED'] }, NOT: { status: 'REJECTED', returnedAt: { not: null } } },
     select: { id: true },
   });
   // Одним запросом на пачку заявок (до 50), а не по запросу на каждую поставку

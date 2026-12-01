@@ -6,7 +6,7 @@ import { StockError } from '../services/stock';
 import {
   DEFAULT_DROPOFF, OZON_DEFAULTS_KEY, OZON_STATE_LABEL, OzonDefaults, defaultOzonSettings, getSetting, ozon, ozonConfigured, setSetting,
 } from '../services/ozon';
-import { book, cancelShipment, createOzonDraft, createShipment, getTimeslots, makeLabels, setCargoes, ship, syncAllShipments, syncShipment, syncSkus, trimToOzon } from '../services/fbo';
+import { book, cancelShipment, createOzonDraft, createShipment, getTimeslots, makeLabels, returnRejected, setCargoes, ship, syncAllShipments, syncShipment, syncSkus, trimToOzon } from '../services/fbo';
 import { downloadFile } from '../services/s3';
 import { batchLabels, bookBatch, createBatch, getBatch, prepareAfterBook, requeueDrafts, resumeAuto, setPlace } from '../services/fboBatch';
 import { fileName, itemsToken, setShareText, translit } from '../services/share';
@@ -280,6 +280,7 @@ router.post('/fbo/:id/trim', h(async (req, res) => {
   res.json(await full(req.params.id));
 }));
 router.post('/fbo/:id/cancel', h(async (req, res) => { await cancelShipment(req.params.id); res.json(await full(req.params.id)); }));
+router.post('/fbo/:id/return', h(async (req, res) => { await returnRejected(req.params.id); res.json(await full(req.params.id)); }));
 router.post('/fbo/:id/sync', h(async (req, res) => { await syncShipment(req.params.id); res.json(await full(req.params.id)); }));
 
 router.get('/fbo/:id/labels.pdf', h(async (req, res) => {

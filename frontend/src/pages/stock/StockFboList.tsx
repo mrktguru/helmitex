@@ -38,8 +38,8 @@ export default function StockFboList() {
   // Список: фильтры и группировка по дню отгрузки
   const [filter, setFilter] = useState<'active' | 'ready' | 'action' | 'all'>('active');
   const [showManual, setShowManual] = useState(false);
-  const isActive = (s: any) => !['CANCELLED', 'COMPLETED', 'SHIPPED'].includes(s.status);
-  const needsAction = (s: any) => isActive(s) && !s.autoPrepare && !s.autoDraft && (!!s.lastError || ['DRAFT', 'OZON_DRAFT'].includes(s.status));
+  const isActive = (s: any) => !['CANCELLED', 'COMPLETED', 'SHIPPED'].includes(s.status) && !(s.status === 'REJECTED' && s.returnedAt);
+  const needsAction = (s: any) => isActive(s) && (s.status === 'REJECTED' || (!s.autoPrepare && !s.autoDraft && (!!s.lastError || ['DRAFT', 'OZON_DRAFT'].includes(s.status))));
   const pass: Record<string, (s: any) => boolean> = {
     active: isActive, ready: (s) => s.status === 'LABELS_READY', action: needsAction, all: () => true,
   };
@@ -184,7 +184,7 @@ export default function StockFboList() {
                     <div className="flex-1 min-w-0">
                       <div className="text-sm font-semibold truncate">{s.clusterName ?? '—'}{s.timeslotFrom && ` · ${s.timeslotFrom.slice(11, 16)}`}</div>
                       <div className={clsx('text-[11.5px] truncate', act ? 'text-red-600' : 'text-slate-500')}>
-                        {s.boxes} кор. · {act ? (s.lastError ?? 'нужен слот') : (s.autoPrepare || s.autoDraft) ? 'автопилот…' : s.ozonStateLabel ?? s.number}
+                        {s.boxes} кор. · {act ? (s.status === 'REJECTED' ? 'отказ в приёмке — верните кванты на склад' : s.lastError ?? 'нужен слот') : (s.autoPrepare || s.autoDraft) ? 'автопилот…' : s.ozonStateLabel ?? s.number}
                       </div>
                     </div>
                     <span className={clsx('text-[11px] font-medium px-2 py-0.5 rounded-full whitespace-nowrap', FBO_STATUS[s.status].cls)}>{FBO_STATUS[s.status].label}</span>

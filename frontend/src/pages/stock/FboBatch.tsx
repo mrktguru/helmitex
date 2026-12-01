@@ -14,7 +14,7 @@ const hm = (s: string) => s.slice(11, 16);
 const dayLabel = (d: string) => new Date(d.slice(0, 10) + 'T12:00:00').toLocaleDateString('ru-RU', { weekday: 'short', day: '2-digit', month: '2-digit' });
 const slotLabel = (x: Slot) => `${dayLabel(x.from)} ${hm(x.from)}–${hm(x.to)}`;
 const UNBOOKED = ['DRAFT', 'OZON_DRAFT'];
-const STEP_IDX: Record<string, number> = { DRAFT: 0, OZON_DRAFT: 1, BOOKED: 2, CARGOES_SET: 3, LABELS_READY: 4, SHIPPED: 4, COMPLETED: 4 };
+const STEP_IDX: Record<string, number> = { DRAFT: 0, OZON_DRAFT: 1, BOOKED: 2, CARGOES_SET: 3, LABELS_READY: 4, SHIPPED: 4, COMPLETED: 4, REJECTED: 4 };
 const RUN_TEXT = ['Создаю черновик…', 'Бронирую слот…', 'Передаю грузоместа…', 'Получаю стикеры…'];
 const DOTS = ['#dc2626', '#ea580c', '#7c3aed', '#d97706', '#0891b2', '#16a34a', '#db2777', '#4f46e5', '#0d9488', '#65a30d'];
 
@@ -547,7 +547,7 @@ export default function FboBatch() {
               const slotFrom = s.timeslotFrom ?? s.autoSlot?.from;
               const slotTo = s.timeslotTo ?? s.autoSlot?.to;
               const isOpen = open.has(s.id) || (err && !closed.has(s.id));
-              const shipped = ['SHIPPED', 'COMPLETED'].includes(s.status);
+              const shipped = ['SHIPPED', 'COMPLETED', 'REJECTED'].includes(s.status);
               const toggle = () => {
                 if (isOpen) { setOpen((m) => { const n = new Set(m); n.delete(s.id); return n; }); setClosed((m) => new Set(m).add(s.id)); }
                 else { setOpen((m) => new Set(m).add(s.id)); setClosed((m) => { const n = new Set(m); n.delete(s.id); return n; }); }
@@ -603,11 +603,18 @@ export default function FboBatch() {
                           <span className="flex-1">Итого</span><span className="tabular-nums">{s.boxes} кор.</span><span className="tabular-nums w-16 text-right">{s.units} шт</span>
                         </div>
                       </div>
-                      <p className="text-[12px] text-slate-500">
+                      {s.status !== 'REJECTED' && <p className="text-[12px] text-slate-500">
                         {shipped ? `Отгружена${s.shippedAt ? ` ${new Date(s.shippedAt).toLocaleDateString('ru-RU')}` : ''} — кванты списаны со склада.`
                           : 'Со склада спишется автоматически, когда Ozon примет поставку на пункте отгрузки (статус из Ozon обновляется сам).'}
-                      </p>
+                      </p>}
+                      {s.status === 'REJECTED' && (
+                        <div className="text-red-800 bg-red-50 border border-red-200 rounded-lg px-2.5 py-2">
+                          Ozon отказал в приёмке на пункте отгрузки — заявка закрыта, до кластера поставка не поедет.
+                          {s.returnedAt ? ' Кванты возвращены на склад.' : ' Когда коробки вернутся, верните кванты на склад; товар можно отправить новой поставкой.'}
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-center gap-2">
+                        {s.status === 'REJECTED' && !s.returnedAt && <button disabled={!!busy} onClick={() => { if (confirm(`Коробки поставки ${s.number} вернулись? ${s.cargoes?.length ?? s.boxes} кв. снова будут на складе${s.status === 'REJECTED' && s.stockDocId ? ', списание отменится' : ''}.`)) run('return', () => api.fboAction(s.id, 'return')); }} className={btnPrimary + ' !py-1.5 !text-[13px]'}>Вернуть кванты на склад</button>}
                         {err && idx >= 2 && <button disabled={!!busy} onClick={() => run('auto', () => api.fboAuto(s.id))} className={btnPrimary + ' !py-1.5 !text-[13px]'}>Повторить</button>}
                         {!err && !s.autoPrepare && (idx === 2 || idx === 3) && <button disabled={!!busy} onClick={() => run('auto', () => api.fboAuto(s.id))} className={btnSecondary + ' !py-1.5 !text-[13px]'}>Продолжить подготовку</button>}
                         <button onClick={() => dl(`/stock/quant-labels.pdf?ids=${s.quantIds.join(',')}`)} className={btnSecondary + ' !py-1.5 !text-[13px]'}>Этикетки квантов</button>

@@ -87,7 +87,9 @@ router.get('/dashboard', async (_req: AuthRequest, res: Response) => {
   }
   // Поставки FBO
   for (const s of fboActive) {
-    if (s.lastError) alerts.push({ level: 'crit', title: `Поставка ${s.number}: ошибка Ozon`, text: s.lastError.slice(0, 200), action: { label: 'Открыть', to: `/stock/fbo/${s.id}` } });
+    if (s.status === 'REJECTED') {
+      if (!s.returnedAt) alerts.push({ level: 'crit', title: `Поставка ${s.number}: Ozon отказал в приёмке`, text: `${s.dropOffName ?? ''} · когда коробки вернутся — верните кванты на склад`, action: { label: 'Открыть', to: `/stock/fbo/${s.id}` } });
+    } else if (s.lastError) alerts.push({ level: 'crit', title: `Поставка ${s.number}: ошибка Ozon`, text: s.lastError.slice(0, 200), action: { label: 'Открыть', to: `/stock/fbo/${s.id}` } });
     else if (s.timeslotFrom && ['BOOKED', 'CARGOES_SET', 'LABELS_READY'].includes(s.status)) {
       alerts.push({ level: 'info', title: `Поставка ${s.number}: слот ${s.timeslotFrom.slice(8, 10)}.${s.timeslotFrom.slice(5, 7)} ${s.timeslotFrom.slice(11, 16)}`, text: s.dropOffName ? `Отгрузка в ${s.dropOffName}` : (s.clusterName ?? ''), action: { label: 'Открыть', to: `/stock/fbo/${s.id}` } });
     }

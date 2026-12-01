@@ -399,6 +399,7 @@ enum FboStatus {
   LABELS_READY // этикетки грузомест получены
   SHIPPED // отгружено, кванты списаны
   COMPLETED // принято Ozon
+  REJECTED // Ozon отказал в приёмке на точке отгрузки; кванты ждут решения (вернуть на склад)
   CANCELLED
 }
 
@@ -433,6 +434,7 @@ model FboShipment {
   createdAt          DateTime   @default(now())
   updatedAt          DateTime   @updatedAt
   shippedAt          DateTime?
+  returnedAt         DateTime? // после отказа Ozon кванты возвращены на склад
   cargoes            FboCargo[]
   // Отправка (несколько поставок по кластерам из одного плана)
   batchId            String?

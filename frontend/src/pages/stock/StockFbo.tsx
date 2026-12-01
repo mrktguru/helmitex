@@ -6,7 +6,7 @@ import { FBO_STATUS, btnPrimary, btnSecondary, fmtDate } from './common';
 import OzonPlacePicker, { Place } from './OzonPlacePicker';
 
 const STEPS = ['Состав', 'Черновик Ozon', 'Слот', 'Грузоместа', 'Этикетки', 'Отгрузка'];
-const STEP_OF: Record<string, number> = { DRAFT: 1, OZON_DRAFT: 2, BOOKED: 3, CARGOES_SET: 4, LABELS_READY: 5, SHIPPED: 6, COMPLETED: 6, CANCELLED: -1 };
+const STEP_OF: Record<string, number> = { DRAFT: 1, OZON_DRAFT: 2, BOOKED: 3, CARGOES_SET: 4, LABELS_READY: 5, SHIPPED: 6, COMPLETED: 6, REJECTED: 6, CANCELLED: -1 };
 
 const hm = (s: string) => s.slice(11, 16);
 const dayLabel = (d: string) => new Date(d.slice(0, 10) + 'T12:00:00').toLocaleDateString('ru-RU', { weekday: 'short', day: '2-digit', month: '2-digit' });
@@ -267,7 +267,7 @@ export default function StockFbo() {
       )}
 
       {/* 4–6. Грузоместа, этикетки, отгрузка */}
-      {['BOOKED', 'CARGOES_SET', 'LABELS_READY', 'SHIPPED', 'COMPLETED'].includes(s.status) && (
+      {['BOOKED', 'CARGOES_SET', 'LABELS_READY', 'SHIPPED', 'COMPLETED', 'REJECTED'].includes(s.status) && (
         <div className="bg-white rounded-xl border p-4 space-y-3">
           <h3 className="font-semibold text-sm">Грузоместа и этикетки</h3>
           <div className="flex flex-wrap gap-2">
@@ -323,6 +323,13 @@ export default function StockFbo() {
               {s.status !== 'LABELS_READY' && <span className="text-xs text-slate-500">Сначала передайте грузоместа и получите стикеры.</span>}
             </div>
           )}
+          {s.status === 'REJECTED' && (
+            <div className="border-t pt-3 space-y-2">
+              <p className="text-sm text-red-800">Ozon отказал в приёмке на пункте отгрузки{s.dropOffName ? ` ${s.dropOffName}` : ''} — заявка закрыта, до кластера поставка не поедет.
+                {s.returnedAt ? ` Кванты возвращены на склад ${fmtDate(s.returnedAt)}.` : ' Когда коробки вернутся, верните кванты на склад — их можно отправить новой поставкой.'}</p>
+              {!s.returnedAt && <button disabled={!!busy} onClick={() => { if (confirm(`Коробки поставки ${s.number} вернулись? ${s.cargoes?.length ?? s.boxes} кв. снова будут на складе${s.status === 'REJECTED' && s.stockDocId ? ', списание отменится' : ''}.`)) run('return', () => api.fboAction(id!, 'return')); }} className={btnPrimary}>{busy === 'return' ? 'Возвращаю…' : 'Вернуть кванты на склад'}</button>}
+            </div>
+          )}
           {(s.status === 'SHIPPED' || s.status === 'COMPLETED') && (
             <p className="text-sm text-green-800">Отгружено {fmtDate(s.shippedAt)}. Статус заявки обновляется из Ozon автоматически каждые 15 минут.</p>
           )}
@@ -332,7 +339,7 @@ export default function StockFbo() {
       {error && <p className="text-sm text-red-600">{error}</p>}
 
       <div className="flex flex-wrap gap-3 items-center">
-        {!['SHIPPED', 'COMPLETED', 'CANCELLED'].includes(s.status) && !confirmCancel && (
+        {!['SHIPPED', 'COMPLETED', 'CANCELLED', 'REJECTED'].includes(s.status) && !confirmCancel && (
           <button onClick={() => setConfirmCancel(true)} className="text-sm text-red-600 hover:underline">Отменить поставку</button>
         )}
         {confirmCancel && (
