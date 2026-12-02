@@ -82,7 +82,7 @@ const host: AnalyticsHost = {
   // без Premium Plus Ozon молча не отдаёт показы и корзины (funnel.ts) — модуль размоет эти показатели
   premium: () => !funnelState.limited,
   async actor(req) {
-    return { email: (req as any).user?.email ?? null };
+    return { email: (req as any).user?.login ?? null }; // в журнале и истории себестоимости — логин
   },
 };
 
