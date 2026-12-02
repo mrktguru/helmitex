@@ -519,7 +519,10 @@ export async function returnRejected(id: string) {
 
 // Обновление статуса заявки из Ozon
 export async function syncShipment(id: string) {
-  const s = await load(id);
+  let s = await load(id);
+  if (s.status === 'REJECTED' && !s.returnedAt) {
+    try { await relinkResupplies(); s = await load(id); } catch (e) { console.warn('[fbo sync] resupply', (e as Error).message); }
+  }
   if (!s.ozonOrderId) return s;
   const r = await ozon('/v3/supply-order/get', { order_ids: [Number(s.ozonOrderId)] }, id);
   const o = r.orders?.[0];
@@ -564,7 +567,12 @@ async function applyOrder(s: Shipment, o: any) {
   // Ozon уже принял груз, а у нас поставка не отгружена — списываем кванты сами
   // (REJECTED — если Ozon передумал после отказа и кванты ещё не возвращены)
   if (SHIPPED_STATES.includes(o.state) && (['BOOKED', 'CARGOES_SET', 'LABELS_READY'].includes(s.status) || (s.status === 'REJECTED' && !s.returnedAt))) {
-    await ship(id, s.userId);
+    // Отказ пришёл после отгрузки — кванты уже списаны, второй раз не списываем
+    if (s.status === 'REJECTED' && s.stockDocId) {
+      await prisma.fboShipment.update({ where: { id }, data: { status: 'SHIPPED', lastError: null } });
+    } else {
+      await ship(id, s.userId);
+    }
   }
   if (o.state === 'COMPLETED') {
     await prisma.fboShipment.updateMany({ where: { id, status: 'SHIPPED' }, data: { status: 'COMPLETED' } });
@@ -580,8 +588,50 @@ async function applyOrder(s: Shipment, o: any) {
 // Состояния заявки Ozon, при которых груз уже передан
 const SHIPPED_STATES = ['ACCEPTED_AT_SUPPLY_WAREHOUSE', 'IN_TRANSIT', 'ACCEPTANCE_AT_STORAGE_WAREHOUSE', 'REPORTS_CONFIRMATION_AWAITING', 'COMPLETED'];
 
+const ACTIVE_STATES = ['DATA_FILLING', 'READY_TO_SUPPLY', ...SHIPPED_STATES];
+
+// После отказа Ozon не меняет статус старой заявки, а создаёт новую (повторную) —
+// с order_tags.original_supply_id = supply_id отказанной. Переводим поставку портала на неё.
+async function relinkResupplies(): Promise<void> {
+  const rejected = await prisma.fboShipment.findMany({
+    where: { status: 'REJECTED', returnedAt: null, ozonSupplyId: { not: null } },
+    select: { id: true, number: true, ozonSupplyId: true, ozonOrderNumber: true, stockDocId: true },
+  });
+  if (!rejected.length) return;
+  const l = await ozonCall<any>('POST', '/v3/supply-order/list', { filter: { states: ACTIVE_STATES }, limit: 100, sort_by: 'ORDER_CREATION', sort_dir: 'DESC' }, undefined, false);
+  const ids: number[] = l.order_ids ?? [];
+  const bySupply = new Map(rejected.map((r) => [r.ozonSupplyId!, r]));
+  for (let i = 0; i < ids.length; i += 50) {
+    const g = await ozonCall<any>('POST', '/v3/supply-order/get', { order_ids: ids.slice(i, i + 50) }, undefined, false);
+    for (const o of g.orders ?? []) {
+      const orig = String(o.order_tags?.original_supply_id ?? 0);
+      const r = bySupply.get(orig);
+      if (!r) continue;
+      bySupply.delete(orig);
+      const supply = o.supplies?.[0];
+      const ts = o.timeslot?.timeslot;
+      // Уже списана — считаем отгруженной; не списана — кванты в резерве, ждём приёмку по новой заявке
+      const shipped = !!r.stockDocId || SHIPPED_STATES.includes(o.state);
+      await prisma.fboShipment.update({
+        where: { id: r.id },
+        data: {
+          ozonOrderId: String(o.order_id), ozonOrderNumber: o.order_number ?? null,
+          ozonSupplyId: supply?.supply_id ? String(supply.supply_id) : null,
+          ozonState: o.state, ozonStateAt: o.state_updated_date ? new Date(o.state_updated_date) : new Date(),
+          ...(ts ? { timeslotFrom: ts.from, timeslotTo: ts.to } : {}),
+          status: r.stockDocId ? 'SHIPPED' : 'LABELS_READY',
+          lastError: shipped ? null : `Ozon создал повторную заявку ${o.order_number} вместо отказанной ${r.ozonOrderNumber ?? ''}`.trim(),
+        },
+      });
+      console.log(`[fbo sync] ${r.number}: повторная заявка Ozon ${o.order_number} (${o.state}) вместо ${r.ozonOrderNumber}`);
+      if (!r.stockDocId) { const s = await load(r.id); await applyOrder(s, o); }
+    }
+  }
+}
+
 // Фоновая синхронизация всех активных поставок
 export async function syncAllShipments(): Promise<void> {
+  try { await relinkResupplies(); } catch (e) { console.warn('[fbo sync] resupply', (e as Error).message); }
   const active = await prisma.fboShipment.findMany({
     where: { ozonOrderId: { not: null }, status: { notIn: ['CANCELLED', 'COMPLETED'] }, NOT: { status: 'REJECTED', returnedAt: { not: null } } },
     select: { id: true },
