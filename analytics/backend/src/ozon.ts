@@ -106,7 +106,14 @@ export async function perf<T = any>(method: 'GET' | 'POST', path: string, body?:
 }
 
 // Асинхронный отчёт: запрос → UUID → ожидание → JSON
-export async function perfReport<T = any>(path: string, body: unknown): Promise<T> {
+// У Ozon одновременно может строиться только один отчёт на кабинет — отчёты встают в очередь
+let reportQueue: Promise<unknown> = Promise.resolve();
+export function perfReport<T = any>(path: string, body: unknown): Promise<T> {
+  const run = reportQueue.then(() => perfReportNow<T>(path, body));
+  reportQueue = run.catch(() => {});
+  return run;
+}
+async function perfReportNow<T>(path: string, body: unknown): Promise<T> {
   const { UUID } = await perf<{ UUID: string }>('POST', path, body);
   for (let i = 0; i < 90; i++) {
     const s = await perf<{ state: string; error?: string }>('GET', `/api/client/statistics/${UUID}`);

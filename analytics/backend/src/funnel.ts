@@ -80,7 +80,15 @@ async function syncSeller(dates: string[]) {
         console.warn('[funnel] показы и корзины недоступны (нет Premium Plus?) —', (e as Error).message);
         funnelState.limited = true;
       }
-      const data = r.result?.data ?? [];
+      let data = r.result?.data ?? [];
+      // Без Premium Plus Ozon не отказывает, а молча убирает недоступные метрики из ответа: на 7 запрошенных приходят 2.
+      // Тогда раскладывать по порядку нельзя — переспрашиваем только заказы и выручку.
+      if (!funnelState.limited && data.some((x: any) => (x.metrics?.length ?? 0) !== metrics.length)) {
+        console.warn(`[funnel] Ozon вернул ${data[0]?.metrics?.length} метрик из ${metrics.length} — нет Premium Plus, загружаю только заказы и выручку`);
+        funnelState.limited = true;
+        metrics = BASIC;
+        data = (await ask()).result?.data ?? [];
+      }
       for (const x of data) rows.set(`${x.dimensions[1].id}|${x.dimensions[0].id}`, Object.fromEntries(metrics.map((m, i) => [m, num(x.metrics[i])])));
       if (data.length < 1000) break;
     }
