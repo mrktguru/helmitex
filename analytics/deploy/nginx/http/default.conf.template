@@ -1,0 +1,28 @@
+# Только HTTP: первый запуск (выпуск сертификата) или работа за прокси, который сам снимает TLS
+server {
+    listen 80;
+    server_name ${DOMAIN};
+    client_max_body_size 2m;
+
+    location /.well-known/acme-challenge/ { root /var/www/certbot; }
+
+    location /api/ {
+        proxy_pass http://api:3200;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+    }
+
+    location /assets/ {
+        root /usr/share/nginx/html;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+    location / {
+        root /usr/share/nginx/html;
+        try_files $uri /index.html;
+        add_header Cache-Control "no-cache";
+    }
+}

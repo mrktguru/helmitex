@@ -1,0 +1,127 @@
+// «Аналитика Ozon» — самостоятельное приложение: юнит-экономика одного магазина Ozon.
+// Модели Ue* — те же, что в портале Helmitex (модуль backend/src/modules/analytics). Меняются только вместе.
+// Модели An* — то, что в портале даёт «хозяин»: пользователи, воронка, реклама за клики, журнал.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────── Приложение ───────────────
+
+model AnUser {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+}
+
+// Воронка по SKU и дню (Seller /v1/analytics/data)
+model AnDaySku {
+  date        DateTime @db.Date
+  sku         String
+  views       Int      @default(0)
+  searchViews Int      @default(0)
+  pdpViews    Int      @default(0)
+  toCart      Int      @default(0)
+  orders      Int      @default(0)
+  revenue     Float    @default(0)
+  position    Float?
+
+  @@id([date, sku])
+  @@index([sku, date])
+}
+
+// Реклама за клики по кампании, SKU и дню (Performance /api/client/statistics/json)
+model AnDayCampaign {
+  date        DateTime @db.Date
+  campaignId  String
+  sku         String
+  views       Int      @default(0)
+  clicks      Int      @default(0)
+  toCart      Int      @default(0)
+  orders      Int      @default(0)
+  ordersMoney Float    @default(0)
+  spend       Float    @default(0)
+
+  @@id([date, campaignId, sku])
+  @@index([sku, date])
+}
+
+// Какие дни воронки и рекламы загружены: kind = seller | perf
+model AnSyncDay {
+  kind      String
+  date      DateTime @db.Date
+  fetchedAt DateTime @default(now())
+
+  @@id([kind, date])
+}
+
+// Журнал изменений цен и акций из карточки
+model AnJournal {
+  id        String   @id @default(uuid())
+  at        DateTime @default(now())
+  sku       String?
+  kind      String
+  text      String
+  userEmail String?
+
+  @@index([sku, at])
+}
+
+// ─────────────── Модуль «Аналитика» (как в портале) ───────────────
+
+// Себестоимость артикула с даты (история: прошлые периоды считаются по действовавшей тогда)
+model UeCost {
+  id        String   @id @default(uuid())
+  sku       String
+  from      DateTime @db.Date
+  cost      Float
+  userEmail String?
+  createdAt DateTime @default(now())
+
+  @@index([sku, from])
+}
+
+// Настройки модуля: налоги по периодам, маржа, типы начислений, план ДРР по артикулам
+model UeSetting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+// Начисления Ozon (/v1/finance/accrual/by-day), свёрнутые по дню × SKU × схема × статья
+model UeAccrual {
+  date   DateTime @db.Date
+  sku    String
+  scheme String
+  field  String
+  amount Float    @default(0)
+  qty    Int      @default(0)
+
+  @@id([date, sku, scheme, field])
+  @@index([sku, date])
+}
+
+// «Оплата за заказ» по SKU и дню (Performance: /api/client/statistic/orders/generate/json)
+model UeAdOrder {
+  date   DateTime @db.Date
+  sku    String
+  amount Float
+  orders Int
+
+  @@id([date, sku])
+}
+
+// Какие дни уже загружены модулем
+model UeSyncDay {
+  kind      String // accruals | adOrders
+  date      DateTime @db.Date
+  fetchedAt DateTime @default(now())
+
+  @@id([kind, date])
+}

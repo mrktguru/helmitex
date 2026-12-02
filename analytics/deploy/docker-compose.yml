@@ -1,0 +1,54 @@
+# «Аналитика Ozon» — одно приложение на один магазин Ozon. Всё хозяйство — в одной папке на сервере (по умолчанию /opt/ozon-analytics).
+# Ни сети, ни БД, ни сертификатов с другими проектами на сервере не делит.
+#
+#   NGINX_MODE=http   — только HTTP (первый запуск до выпуска сертификата или работа за чужим прокси)
+#   NGINX_MODE=https  — TLS, сертификат Let's Encrypt из data/certbot
+#   HTTP_BIND/HTTPS_BIND — куда слушать: 80/443 на свободном сервере, 127.0.0.1:<порт> за общим прокси
+name: ${COMPOSE_PROJECT_NAME:-ozon_analytics}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      retries: 20
+    networks: [internal]
+
+  api:
+    build: ./app/backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      PORT: "3200"
+      NODE_ENV: production
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [internal]
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on: [api]
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports:
+      - "${HTTP_BIND:-80}:80"
+      - "${HTTPS_BIND:-443}:443"
+    volumes:
+      - ./nginx/${NGINX_MODE:-http}:/etc/nginx/templates:ro
+      - ./app/frontend/dist:/usr/share/nginx/html:ro
+      - ./data/certbot/conf:/etc/letsencrypt:ro
+      - ./data/certbot/www:/var/www/certbot:ro
+    networks: [internal]
+
+networks:
+  internal: {}
