@@ -6,7 +6,9 @@ export type MarginMode = 'price' | 'payout' | 'roi';
 export interface MarginCfg { mode: MarginMode; afterTax: boolean; target: number }
 
 export const DEFAULT_TAX: TaxPeriod[] = [{ from: '2020-01-01', mode: 'usn6', rate: 6, vat: 0, profitTax: 25 }];
-export const DEFAULT_MARGIN: MarginCfg = { mode: 'price', afterTax: true, target: 15 };
+// Маржа по умолчанию (решение 03.12.2026): чистая прибыль после всех расходов и налога ÷ себестоимость.
+// Себестоимость 100 ₽, после всех расходов Ozon, рекламы и налога остаётся 130 ₽ → маржа 30%.
+export const DEFAULT_MARGIN: MarginCfg = { mode: 'roi', afterTax: true, target: 30 };
 
 export function taxFor(periods: TaxPeriod[], date: string): TaxPeriod {
   const p = [...periods].sort((a, b) => a.from.localeCompare(b.from)).filter((x) => x.from <= date).pop();

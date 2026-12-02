@@ -117,7 +117,7 @@ function MarginForm({ m, defaults, save }: { m: any; defaults: any; save: (p: Re
         <label className="text-[11px] text-slate-500">Плановая реклама по умолч., %<input className={clsx(numIn, 'block mt-0.5')} value={df.adsPlan} onChange={(e) => setDf({ ...df, adsPlan: e.target.value })} /></label>
         <label className="text-[11px] text-slate-500" title="на сколько % меняются заказы при изменении цены на 1%, если по истории товара не посчитать">Эластичность по умолч.<input className={clsx(numIn, 'block mt-0.5')} value={df.elasticity} onChange={(e) => setDf({ ...df, elasticity: e.target.value })} /></label>
       </div>
-      <p className="text-xs text-slate-500 bg-slate-50 rounded-lg px-3 py-2">По умолчанию: <b>прибыль = выплата Ozon за продажу − реклама − подписки и расходы магазина − налоги − себестоимость</b>. Минимальная цена — с плановой рекламой, отчёты — с фактической.</p>
+      <p className="text-xs text-slate-500 bg-slate-50 rounded-lg px-3 py-2">По умолчанию: <b>прибыль = выплата Ozon за продажу − реклама − подписки и расходы магазина − налоги − себестоимость</b>, <b>маржа = прибыль ÷ себестоимость</b>: себестоимость 100 ₽, после всех расходов и налога остаётся 130 ₽ → маржа 30%. Минимальная цена — с плановой рекламой, отчёты — с фактической.</p>
       <div className="flex justify-end"><button className={btnP} onClick={() => save({ margin: v, defaults: { ...defaults, adsPlan: (parse(df.adsPlan) ?? 15) / 100, elasticity: Math.min(0, parse(df.elasticity) ?? -1.5) } })}>Сохранить</button></div>
     </div>
   );

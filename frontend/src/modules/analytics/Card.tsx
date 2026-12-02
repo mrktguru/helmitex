@@ -79,7 +79,7 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
     const c = parse(f.cost); if (c != null && c !== m.cost) out.push(['Себестоимость', `${rub(m.cost)} → ${rub(c)}${f.costToOzon ? ' (и в Ozon)' : ' (только в портале)'}`]);
     else if (c != null && f.costToOzon && pr && c !== pr.netPrice) out.push(['Себестоимость в Ozon', `${rub(pr.netPrice)} → ${rub(c)}`]);
     if (Math.abs(adsPlan - d.plan.adsPlan) > 1e-6) out.push(['Плановый ДРР (в портале)', pc(adsPlan)]);
-    if (target !== d.plan.target) out.push(['Целевая маржа (в портале)', `${target}%`]);
+    if (target !== d.plan.target) out.push(['Целевая маржа (в аналитике)', `${target}%`]);
     return out;
   }
   async function run(fn: () => Promise<void>, ok: string) { setBusy(true); setMsg(''); try { await fn(); setMsg(ok); setConfirm(null); setTimeout(reload, 600); } catch (x: any) { setMsg(x.message); } setBusy(false); }
