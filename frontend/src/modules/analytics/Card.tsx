@@ -43,11 +43,11 @@ export default function Card({ api, sku, from, to, basis, onBack, onSelect, prod
   const [err, setErr] = useState('');
   const [ver, setVer] = useState(0);
   const [gran, setGran] = useState<'day' | 'week'>('day');
-  useEffect(() => { let live = true; setErr(''); api.card(sku, { from, to, basis }).then((x) => live && setD(x)).catch((e) => live && setErr(e.message)); return () => { live = false; }; }, [sku, from, to, basis, ver]);
+  useEffect(() => { let live = true; setErr(''); api.card(sku, { from, to, basis }).then((x) => live && setD({ ...x, _loadedAt: Date.now() })).catch((e) => live && setErr(e.message)); return () => { live = false; }; }, [sku, from, to, basis, ver]);
   const reload = () => setVer((v) => v + 1);
 
   if (!d) return <Panel><p className="text-sm text-slate-500">{err ? <span className="text-red-700">{err}</span> : 'Загружаю карточку…'}</p></Panel>;
-  return <CardBody key={sku + ver} d={d} api={api} sku={sku} basis={basis} gran={gran} setGran={setGran} reload={reload} onBack={onBack} onSelect={onSelect} products={products} />;
+  return <CardBody key={`${sku}:${d._loadedAt}`} d={d} api={api} sku={sku} basis={basis} gran={gran} setGran={setGran} reload={reload} onBack={onBack} onSelect={onSelect} products={products} />;
 }
 
 function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect, products }: any) {
