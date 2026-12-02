@@ -57,7 +57,7 @@ type Raw = Awaited<ReturnType<typeof loadRaw>>;
 // Деньги по начислениям (факт) из свёрнутого дня
 function moneyFromAcc(a: AccDay, s: Settings, store: Store): Money {
   const m = zeroMoney();
-  m.units = a.qty; m.rev = a.rev;
+  m.units = a.qty; m.rev = a.rev; m.taxBase = a.buyer; // налог — с оплаты покупателя
   m.comm = a.rev - a.sale - a.bonusExtra - a.commission; // часть цены, что оставил себе Ozon (с 01.12 — с учётом компенсации)
   m.logi = -a.logistics; m.ret = -a.retLogistics; m.bonus = a.bonusExtra;
   for (const [k, v] of Object.entries(a.items)) {
@@ -100,6 +100,8 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
         fees: hasAcc ? acc.fees / acc.units : 0,
         acqRate: hasAcc ? acc.acq / acc.rev : (pr && pr.sellerPrice ? pr.acquiring / pr.sellerPrice : 0.015),
         shopRate: 0, cost: costAt(sku, to) ?? 0, buyout,
+        // доля цены, которую платит покупатель (база налога); нет начислений — с полной цены
+        buyerRate: acc.rev > 0 && buyer > 0 ? Math.min(1, buyer / acc.rev) : 1,
         orders, adOrders, adsClick, units: acc.units, site: acc.units > 0 && buyer ? buyer / acc.units : null, ordRev, ads, hasAcc,
       });
     }
@@ -129,6 +131,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       const units = (f?.orders ?? 0) * um.buyout * schemeShare;
       const price = f && f.orders ? f.revenue / f.orders : 0;
       m.units = units; m.rev = units * price; m.comm = m.rev * um.commRate; m.logi = units * um.logi; m.ret = units * um.ret; m.fees = units * um.fees; m.acq = m.rev * um.acqRate;
+      m.taxBase = m.rev * um.buyerRate;
     }
     m.cost = m.units * (costAt(sku, d) ?? 0);
     m.adsClick = adsClick; m.adsOrder = adsOrder; m.ads = adsClick + adsOrder;

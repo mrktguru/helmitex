@@ -37,7 +37,7 @@ export default function Summary({ api, from, to, basis, scheme }: { api: Analyti
     ['Выручка', 'rev', kr(M.rev), 1, `${fmt(M.units)} шт ${basis === 'accr' ? 'начислено' : 'выкуп (прогноз)'}`],
     ['К выплате от Ozon', 'payout', kr(M.payout), 1, `${pc(M.payout / M.rev, 0)} от выручки`],
     ['Реклама', 'ads', kr(M.ads), -1, `ДРР ${pc(M.drr)}`],
-    ['Налоги', 'tax', kr(M.tax), 0, 'по режиму из настроек'],
+    ['Налоги', 'tax', kr(M.tax), 0, `с оплаты покупателей ${kr(M.taxBase)}`],
     ['Чистая прибыль', 'net', kr(M.net), 1, `маржа ${pc(M.margin)}`],
   ];
   // [подпись, сумма, тип строки, что внутри: поле Money по артикулам | кампании | расходы магазина]

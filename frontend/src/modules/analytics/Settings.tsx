@@ -85,7 +85,7 @@ function TaxPanel({ tax, save }: { tax: any[]; save: (p: Record<string, unknown>
   const set = (i: number, patch: any) => setRows(rows.map((r, k) => (k === i ? { ...r, ...patch } : r)));
   return (
     <Panel title="Налогообложение">
-      <p className="text-xs text-slate-500 mb-2">Режим действует с даты; отчёт за период на стыке посчитается по обоим.</p>
+      <p className="text-xs text-slate-500 mb-2">Режим действует с даты; отчёт за период на стыке посчитается по обоим. База налога — сумма, которую заплатил покупатель (без баллов за скидки и других доплат Ozon).</p>
       <div className="space-y-3">{rows.map((r, i) => (
         <div key={i} className="grid grid-cols-2 sm:grid-cols-[130px_1fr] gap-2 items-end border-t border-slate-100 pt-3 first:border-0 first:pt-0">
           <label className="text-[11px] text-slate-500">С даты<input type="date" className="block w-full mt-0.5 h-8 border border-slate-300 rounded-md px-1.5 text-sm" value={r.from} onChange={(e) => set(i, { from: e.target.value })} /></label>

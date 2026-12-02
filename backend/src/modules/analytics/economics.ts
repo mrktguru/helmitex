@@ -13,8 +13,10 @@ export function taxFor(periods: TaxPeriod[], date: string): TaxPeriod {
   return p ?? periods[0] ?? DEFAULT_TAX[0];
 }
 
-/** Налог: rev — выручка по цене продажи, pre — прибыль до налога, services — услуги Ozon и реклама (с НДС, к вычету на ОСНО) */
-export function taxOf(t: TaxPeriod, rev: number, pre: number, services: number): number {
+/** Налог. base — налоговая база: сколько заплатил покупатель (sale_price), БЕЗ баллов за скидки и прочих доплат Ozon
+ *  (решение 03.12.2026 для всего сервиса). pre — прибыль до налога, services — услуги Ozon и реклама (с НДС, к вычету на ОСНО) */
+export function taxOf(t: TaxPeriod, base: number, pre: number, services: number): number {
+  const rev = base;
   if (rev <= 0 && pre <= 0) return 0;
   switch (t.mode) {
     case 'usn6': return rev * t.rate / 100;
@@ -32,8 +34,9 @@ export interface Money {
   shop: number; // подписки и прочие расходы магазина (доля)
   cost: number; // себестоимость
   bonus: number; // компенсация скидки Ozon, ожидается отдельно (уже учтена в payout)
+  taxBase: number; // налоговая база: оплачено покупателем, ₽ (меньше rev на баллы за скидки)
 }
-export const zeroMoney = (): Money => ({ units: 0, rev: 0, comm: 0, logi: 0, acq: 0, fees: 0, ret: 0, ads: 0, adsClick: 0, adsOrder: 0, shop: 0, cost: 0, bonus: 0 });
+export const zeroMoney = (): Money => ({ units: 0, rev: 0, comm: 0, logi: 0, acq: 0, fees: 0, ret: 0, ads: 0, adsClick: 0, adsOrder: 0, shop: 0, cost: 0, bonus: 0, taxBase: 0 });
 export function addMoney(a: Money, b: Money, k = 1): Money {
   const o = { ...a };
   for (const key of Object.keys(o) as (keyof Money)[]) o[key] += b[key] * k;
@@ -52,7 +55,7 @@ export function finish(m: Money, tax: TaxPeriod, mc: MarginCfg): Result {
   const payout = m.rev - m.comm - m.logi - m.acq - m.fees - m.ret;
   const gross = payout - m.shop - m.cost;
   const pre = gross - m.ads;
-  const t = taxOf(tax, m.rev, pre, m.comm + m.logi + m.acq + m.fees + m.ret + m.ads + m.shop);
+  const t = taxOf(tax, m.taxBase, pre, m.comm + m.logi + m.acq + m.fees + m.ret + m.ads + m.shop);
   const net = pre - t;
   const profit = mc.afterTax ? net : pre;
   const base = mc.mode === 'price' ? m.rev : mc.mode === 'payout' ? payout : m.cost;
@@ -66,11 +69,12 @@ export interface UnitModel {
   acqRate: number; // эквайринг, доля цены продажи
   shopRate: number; // подписки и прочее, доля выручки
   cost: number; buyout: number;
+  buyerRate: number; // оплачено покупателем ÷ цена продажи — доля цены, с которой берётся налог
 }
 export function unitAt(u: UnitModel, price: number, adsShare: number, tax: TaxPeriod, mc: MarginCfg): Result {
   const m: Money = {
     units: 1, rev: price, comm: price * u.commRate, logi: u.logi, acq: price * u.acqRate, fees: u.fees, ret: u.ret,
-    ads: price * adsShare, adsClick: 0, adsOrder: 0, shop: price * u.shopRate, cost: u.cost, bonus: 0,
+    ads: price * adsShare, adsClick: 0, adsOrder: 0, shop: price * u.shopRate, cost: u.cost, bonus: 0, taxBase: price * u.buyerRate,
   };
   return finish(m, tax, mc);
 }
