@@ -212,7 +212,8 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const one = (from: string, to: string, basis: Basis, scheme?: Scheme) => {
       const keep = c.share;
       if (scheme) c.share = (sku: string) => { const qq = c.raw.schemeQty.get(sku); const t = qq ? qq.FBO + qq.FBS : 0; return t > 0 ? (scheme === 'FBO' ? qq!.FBO : qq!.FBS) / t : scheme === 'FBO' ? 1 : 0; };
-      const b = bucketize(c, dateRange(from, to), basis, 'month', all, true);
+      // по схеме — расходы магазина долей выручки (иначе каждая схема несла бы их целиком)
+      const b = bucketize(c, dateRange(from, to), basis, 'month', all, !scheme);
       c.share = keep;
       // несколько месяцев → одна корзина
       return b.length === 1 ? b[0] : mergeBuckets(c, b);
