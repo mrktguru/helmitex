@@ -2,7 +2,7 @@
 // товары — из Ozon, воронка и реклама — из своих таблиц An*, журнал — AnJournal.
 import prisma from './prisma';
 import { perfConfigured } from './credentials';
-import { perfReport, seller, sellerGet } from './ozon';
+import { perf, perfReport, seller, sellerGet } from './ozon';
 import { campaigns, ensureFunnelBg, funnelState } from './funnel';
 import { createAnalytics, type AnalyticsHost, type FunnelDay, type ProductRef } from './module';
 
@@ -11,7 +11,7 @@ const ymd = (d: Date) => d.toISOString().slice(0, 10);
 
 // Товары магазина: все не архивные карточки (product_id → SKU Ozon), кэш 30 минут
 let productsCache: { at: number; list: ProductRef[] } | null = null;
-export function resetProducts() { productsCache = null; }
+export function resetProducts() { productsCache = null; allSkuCpo = null; }
 async function products(): Promise<ProductRef[]> {
   if (productsCache && Date.now() - productsCache.at < 30 * 60_000) return productsCache.list;
   const ids: number[] = [];
@@ -34,6 +34,16 @@ async function products(): Promise<ProductRef[]> {
   out.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   productsCache = { at: Date.now(), list: out };
   return out;
+}
+
+// Кампании «Оплата за заказ: все товары» — для отдельной строки рекламы магазина (кэш на час)
+let allSkuCpo: { at: number; list: { id: string; title: string }[] } | null = null;
+async function allSkuCpoCampaigns(): Promise<{ id: string; title: string }[]> {
+  if (!perfConfigured()) return [];
+  if (allSkuCpo && Date.now() - allSkuCpo.at < 3600_000) return allSkuCpo.list;
+  const list = (await perf<{ list: any[] }>('GET', '/api/client/campaign')).list ?? [];
+  allSkuCpo = { at: Date.now(), list: list.filter((c) => c.advObjectType === 'ALL_SKU_PROMO').map((c) => ({ id: String(c.id), title: c.title || `Кампания ${c.id}` })) };
+  return allSkuCpo.list;
 }
 
 const host: AnalyticsHost = {
@@ -72,6 +82,7 @@ const host: AnalyticsHost = {
     }).filter((x) => x.spend > 0 || x.clicks > 0).sort((a, b) => b.spend - a.spend);
   },
 
+  allSkuCpoCampaigns,
   async log(sku, kind, text, actor) {
     await prisma.anJournal.create({ data: { sku, kind, text, userEmail: actor.email } });
   },

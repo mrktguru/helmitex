@@ -45,6 +45,7 @@ export default function Summary({ api, from, to, basis, scheme }: { api: Analyti
     ['Выручка по цене продажи', M.rev, 'start', 'rev'], ['Комиссия Ozon', -M.comm, undefined, 'comm'], ['Логистика', -M.logi, undefined, 'logi'], ['Эквайринг', -M.acq, undefined, 'acq'],
     ['Хранение и сборы', -M.fees, undefined, 'fees'], ['Возвраты', -M.ret, undefined, 'ret'],
     ['= К выплате от Ozon', M.payout, 'sub', undefined], ['Реклама: клики', -M.adsClick, undefined, 'campaigns'], ['Реклама: оплата за заказ', -M.adsOrder, undefined, 'adsOrder'],
+    ...(M.adsAll ? [['Реклама: оплата за заказ — все товары', -M.adsAll, undefined, 'adsAll'] as [string, number, string | undefined, string | undefined]] : []),
     ['Подписки и расходы магазина', -M.shop, undefined, 'shop'], ['Себестоимость', -M.cost, undefined, 'cost'], ['Налоги', -M.tax, undefined, undefined], ['= Чистая прибыль', M.net, 'total', undefined],
   ];
   const bd = data.month.breakdown;
@@ -52,6 +53,7 @@ export default function Summary({ api, from, to, basis, scheme }: { api: Analyti
   const subRows = (kind: string, sign: number): [string, string, number, string | null][] => {
     if (!bd) return [];
     if (kind === 'campaigns') return (bd.campaigns ?? []).map((c: any) => [c.id, c.title, sign * c.spend, `${fmt(c.clicks)} кликов · ${fmt(c.orders)} заказов · ДРР ${pc(c.ordersMoney ? c.spend / c.ordersMoney : null, 0)}${c.state && c.state !== 'CAMPAIGN_STATE_RUNNING' ? ' · не активна' : ''}`]);
+    if (kind === 'adsAll') return (bd.cpoAll ?? []).map((c: any) => [c.id, c.title, sign * c.amount, 'по товарам Ozon не делит — только расход магазина']);
     if (kind === 'shop') return bd.shop.map((s: any) => [s.key, s.label, sign * s.amount, s.cat === 'subscription' ? (s.charged ? `подписка · списано в месяце ${rub(s.charged)}, делится на 30 дней` : 'подписка · списана в прошлом месяце, делится на 30 дней') : null]);
     return bd.skus.filter((x: any) => Math.abs(x[kind]) >= 0.5).sort((a: any, b: any) => Math.abs(b[kind]) - Math.abs(a[kind]))
       .map((x: any) => [x.sku, x.name, sign * x[kind], kind === 'rev' ? `${fmt(x.units)} шт` : x.units ? `${rub(x[kind] / x.units, 1)} на шт` : null]);

@@ -71,6 +71,8 @@ export function createSync(host: AnalyticsHost) {
           for (const f of a.item_fees?.fees ?? []) for (const x of f.fees ?? []) put(String(f.sku), '', `item:${x.type_id}`, num(x.accrued));
         } else if (a.non_item_fee) {
           put('', '', `shop:${a.non_item_fee.type_id}`, num(a.non_item_fee.accrued ?? a.total_amount));
+          // «оплата за заказ» — ещё и по кампании (unit_number): списания кампаний «все товары» не делятся по товарам
+          if (a.non_item_fee.type_id === 54 && a.unit_number) put('', '', `cpo:${a.unit_number}`, num(a.non_item_fee.accrued ?? a.total_amount));
         }
       }
       last = j.last_id ?? '';

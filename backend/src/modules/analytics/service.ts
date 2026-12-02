@@ -23,9 +23,11 @@ async function loadRaw(host: AnalyticsHost, skus: string[], from: string, to: st
   ]);
   const accBy = new Map<string, AccDay>(); // sku|date
   const shop = new Map<string, Record<string, number>>(); // date → shop:<t> → ₽ (положительные — расход)
+  const cpo = new Map<string, Record<string, number>>(); // date → id кампании «оплата за заказ» → ₽ (положительные)
   const schemeQty = new Map<string, { FBO: number; FBS: number }>();
   for (const r of acc) {
     const d = ymd(r.date);
+    if (!r.sku && r.field.startsWith('cpo:')) { const m = cpo.get(d) ?? {}; const id = r.field.slice(4); m[id] = (m[id] ?? 0) - r.amount; cpo.set(d, m); continue; }
     if (!r.sku) { const m = shop.get(d) ?? {}; m[r.field] = (m[r.field] ?? 0) - r.amount; shop.set(d, m); continue; }
     if (d < from) continue;
     if (r.field === 'seller' && r.scheme) { const s = schemeQty.get(r.sku) ?? { FBO: 0, FBS: 0 }; if (r.scheme === 'FBS') s.FBS += r.qty; else s.FBO += r.qty; schemeQty.set(r.sku, s); }
@@ -50,7 +52,7 @@ async function loadRaw(host: AnalyticsHost, skus: string[], from: string, to: st
   // 30 дней и после отключения (Lowtex отключён 10.10, а заказы ей засчитываются весь ноябрь)
   const adOrdersOf = (sku: string, d: string) => { const f = funBy.get(`${sku}|${d}`); return Math.min(f?.adOrders ?? 0, f?.orders ?? 0); };
   void adoOrd;
-  return { accBy, adoBy, funBy, shop, schemeQty, funnel, adOrdersOf, filtered: scheme !== 'all' };
+  return { accBy, adoBy, funBy, shop, cpo, schemeQty, funnel, adOrdersOf, filtered: scheme !== 'all' };
 }
 type Raw = Awaited<ReturnType<typeof loadRaw>>;
 
@@ -148,6 +150,8 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     await host.ensureFunnel?.(lo, to).catch(() => {});
     await sync.ensure(lo, to);
     const raw = await loadRaw(host, skus, lo, to, scheme);
+    // кампании «оплата за заказ: все товары» — их списания идут отдельной строкой рекламы магазина
+    const cpoAll = (await host.allSkuCpoCampaigns?.().catch(() => null)) ?? [];
     const offers = new Map(products.map((p) => [p.sku, p.offerId]));
     const ozonCost = (sku: string) => { const o = offers.get(sku); const v = o ? prices.get(o)?.netPrice : 0; return v || null; };
     const costAt = (sku: string, d: string) => costs.at(sku, d) ?? ozonCost(sku);
@@ -158,7 +162,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       const q = raw.schemeQty.get(sku); const t = q ? q.FBO + q.FBS : 0;
       return t > 0 ? (scheme === 'FBO' ? q!.FBO : q!.FBS) / t : scheme === 'FBO' ? 1 : 0;
     };
-    return { s, products, costs, prices, skus, raw, costAt, costSource, um, share, offers };
+    return { s, products, costs, prices, skus, raw, costAt, costSource, um, share, offers, cpoAll };
   }
   type Ctx = Awaited<ReturnType<typeof context>>;
 
@@ -185,6 +189,9 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       let fees = subsPerDay(c.raw, c.s, d);
       for (const [k, v] of Object.entries(c.raw.shop.get(d) ?? {})) if (store.feeType(c.s, k).cat === 'shop') fees += v;
       m.shop = fees;
+      const day = c.raw.cpo.get(d) ?? {};
+      m.adsAll = c.cpoAll.reduce((a, x) => a + (day[x.id] ?? 0), 0);
+      m.ads += m.adsAll;
     }
     return { m, f: funnelOf(c.raw, skus, d, c.share) };
   }
@@ -263,7 +270,10 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     }
     const charged = new Map<string, number>();
     for (const d of days) for (const [k, v] of Object.entries(c.raw.shop.get(d) ?? {})) charged.set(k, (charged.get(k) ?? 0) + v);
+    // «оплата за заказ: все товары» — по кампаниям
+    const cpoAll = c.cpoAll.map((x) => ({ id: x.id, title: x.title, amount: round(days.reduce((a, d) => a + (c.raw.cpo.get(d)?.[x.id] ?? 0), 0)) })).filter((x) => Math.abs(x.amount) >= 0.5);
     return {
+      cpoAll,
       skus, campaigns: campaigns?.map((x) => ({ ...x, spend: round(x.spend), ordersMoney: round(x.ordersMoney) })) ?? null,
       shop: [...shop].map(([k, v]) => ({ key: k, ...store.feeType(c.s, k), amount: round(v), charged: round(charged.get(k) ?? 0) })).filter((x) => Math.abs(x.amount) >= 0.5).sort((a, b) => b.amount - a.amount),
     };

@@ -40,6 +40,9 @@ export interface AnalyticsHost {
   charts?(sku: string, from: string, to: string): Promise<HostCharts | null>;
   /** Рекламные кампании с оплатой за клики за период — для раскрытия «Реклама: клики» (необязательно) */
   campaigns?(from: string, to: string, skus: string[]): Promise<{ id: string; title: string; state: string | null; views: number; clicks: number; carts: number; orders: number; ordersMoney: number; spend: number }[]>;
+  /** Кампании «Оплата за заказ: все товары» (Performance, advObjectType ALL_SKU_PROMO), в том числе архивные.
+   *  У них нет разбивки по товарам — списания показываются отдельной строкой рекламы магазина (необязательно) */
+  allSkuCpoCampaigns?(): Promise<{ id: string; title: string }[]>;
   /** Журнал изменений: запись и чтение (необязательно) */
   log?(sku: string, kind: string, text: string, actor: Actor): Promise<void>;
   journal?(sku: string, from: string, to: string): Promise<{ at: string; text: string }[]>;

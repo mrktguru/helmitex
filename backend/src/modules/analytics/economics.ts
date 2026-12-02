@@ -30,13 +30,14 @@ export function taxOf(t: TaxPeriod, base: number, pre: number, services: number)
 export interface Money {
   units: number; rev: number; // выкуплено шт, выручка по цене продажи
   comm: number; logi: number; acq: number; fees: number; ret: number; // Ozon
-  ads: number; adsClick: number; adsOrder: number; // реклама
+  ads: number; adsClick: number; adsOrder: number; // реклама (ads — всего, включая adsAll)
+  adsAll: number; // оплата за заказ кампаний «все товары» — без разбивки по товарам, только на уровне магазина
   shop: number; // подписки и прочие расходы магазина (доля)
   cost: number; // себестоимость
   bonus: number; // компенсация скидки Ozon, ожидается отдельно (уже учтена в payout)
   taxBase: number; // налоговая база: оплачено покупателем, ₽ (меньше rev на баллы за скидки)
 }
-export const zeroMoney = (): Money => ({ units: 0, rev: 0, comm: 0, logi: 0, acq: 0, fees: 0, ret: 0, ads: 0, adsClick: 0, adsOrder: 0, shop: 0, cost: 0, bonus: 0, taxBase: 0 });
+export const zeroMoney = (): Money => ({ units: 0, rev: 0, comm: 0, logi: 0, acq: 0, fees: 0, ret: 0, ads: 0, adsClick: 0, adsOrder: 0, adsAll: 0, shop: 0, cost: 0, bonus: 0, taxBase: 0 });
 export function addMoney(a: Money, b: Money, k = 1): Money {
   const o = { ...a };
   for (const key of Object.keys(o) as (keyof Money)[]) o[key] += b[key] * k;
@@ -74,7 +75,7 @@ export interface UnitModel {
 export function unitAt(u: UnitModel, price: number, adsShare: number, tax: TaxPeriod, mc: MarginCfg): Result {
   const m: Money = {
     units: 1, rev: price, comm: price * u.commRate, logi: u.logi, acq: price * u.acqRate, fees: u.fees, ret: u.ret,
-    ads: price * adsShare, adsClick: 0, adsOrder: 0, shop: price * u.shopRate, cost: u.cost, bonus: 0, taxBase: price * u.buyerRate,
+    ads: price * adsShare, adsClick: 0, adsOrder: 0, adsAll: 0, shop: price * u.shopRate, cost: u.cost, bonus: 0, taxBase: price * u.buyerRate,
   };
   return finish(m, tax, mc);
 }

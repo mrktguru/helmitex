@@ -3,13 +3,23 @@
 import prisma from './prisma/client';
 import { createAnalytics, AnalyticsHost, FunnelDay } from './modules/analytics';
 import { ozon, ozonGet } from './services/ozon';
-import { perfConfigured, perfReport } from './services/perf';
+import { perf, perfConfigured, perfReport } from './services/perf';
 import { campaignMeta, ensureDataBg } from './services/ads';
 import { getCharts } from './services/adsCharts';
 import type { AuthRequest } from './middleware/auth';
 
 const dt = (s: string) => new Date(s + 'T00:00:00Z');
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
+
+// Кампании «Оплата за заказ: все товары» — для отдельной строки рекламы магазина (кэш на час)
+let allSkuCpo: { at: number; list: { id: string; title: string }[] } | null = null;
+async function allSkuCpoCampaigns(): Promise<{ id: string; title: string }[]> {
+  if (!perfConfigured()) return [];
+  if (allSkuCpo && Date.now() - allSkuCpo.at < 3600_000) return allSkuCpo.list;
+  const list = (await perf<{ list: any[] }>('GET', '/api/client/campaign')).list ?? [];
+  allSkuCpo = { at: Date.now(), list: list.filter((c) => c.advObjectType === 'ALL_SKU_PROMO').map((c) => ({ id: String(c.id), title: c.title || `Кампания ${c.id}` })) };
+  return allSkuCpo.list;
+}
 
 const host: AnalyticsHost = {
   prisma,
@@ -55,6 +65,7 @@ const host: AnalyticsHost = {
       return { id: r.campaignId, title: c?.title ?? `Кампания ${r.campaignId}`, state: c?.state ?? null, views: r._sum.views ?? 0, clicks: r._sum.clicks ?? 0, carts: r._sum.toCart ?? 0, orders: r._sum.orders ?? 0, ordersMoney: r._sum.ordersMoney ?? 0, spend: r._sum.spend ?? 0 };
     }).filter((x) => x.spend > 0 || x.clicks > 0).sort((a, b) => b.spend - a.spend);
   },
+  allSkuCpoCampaigns,
   async log(sku, kind, text, actor) {
     await prisma.adJournal.create({ data: { sku, kind, text, at: new Date(), source: 'MANUAL', userEmail: actor.email } });
   },
