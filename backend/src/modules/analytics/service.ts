@@ -283,7 +283,10 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       const drr = u.ordRev > 0 ? u.ads / u.ordRev : 0;
       const days = dateRange(from, to).length;
       const tax = taxFor(c.s.tax, to);
-      const fact = price ? unitAt(u, price, drr, tax, c.s.margin) : null, planR = price ? unitAt(u, price, adsPlan, tax, c.s.margin) : null;
+      // факт: реклама в ₽ на заказ (как у рекламной продажи) — при 100% рекламных заказов смешанная = рекламная
+      const adsPerOrderAll = u.orders > 0 ? u.ads / u.orders : 0;
+      const noCost = c.costAt(p.sku, to) == null;
+      const fact = price ? unitAt(u, price, adsPerOrderAll / price, tax, c.s.margin) : null, planR = price ? unitAt(u, price, adsPlan, tax, c.s.margin) : null;
       // органическая продажа — без рекламы; рекламная — весь расход окна на рекламный заказ
       const adPerOrder = u.adOrders > 0 ? u.ads / u.adOrders : null;
       const org = price ? unitAt(u, price, 0, tax, c.s.margin) : null;
@@ -297,12 +300,12 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
           comm: round(r.comm), commRate: u.commRate, logi: round(r.logi), acq: round(r.acq, 2), fees: round(r.fees), ret: round(r.ret, 2), shop: round(r.shop, 2),
           adsPlan: round(planR!.ads), adsFact: round(fact!.ads), tax: round(r.tax), payout: round(r.payout),
           all: round(r.comm + r.logi + r.acq + r.fees + r.ret + r.shop + r.ads + r.tax + r.cost),
-          profitFact: round(fact!.profit), profitPlan: round(planR!.profit), marginFact: fact!.margin, marginPlan: planR!.margin,
-          roi: u.cost ? fact!.profit / u.cost : null,
-          profitOrg: round(org!.profit), marginOrg: org!.margin, profitAd: adSale ? round(adSale.profit) : null, marginAd: adSale?.margin ?? null, adPerOrder: adPerOrder != null ? round(adPerOrder) : null,
-          minPrice: minPrice(u, adsPlan, target, tax, c.s.margin), breakEven: minPrice(u, adsPlan, 0, tax, c.s.margin), maxDrr: maxAds(u, price, target, tax, c.s.margin),
+          profitFact: noCost ? null : round(fact!.profit), profitPlan: noCost ? null : round(planR!.profit), marginFact: noCost ? null : fact!.margin, marginPlan: noCost ? null : planR!.margin,
+          roi: u.cost && !noCost ? fact!.profit / u.cost : null,
+          profitOrg: noCost ? null : round(org!.profit), marginOrg: noCost ? null : org!.margin, profitAd: adSale && !noCost ? round(adSale.profit) : null, marginAd: noCost ? null : adSale?.margin ?? null, adPerOrder: adPerOrder != null ? round(adPerOrder) : null,
+          minPrice: noCost ? null : minPrice(u, adsPlan, target, tax, c.s.margin), breakEven: noCost ? null : minPrice(u, adsPlan, 0, tax, c.s.margin), maxDrr: noCost ? null : maxAds(u, price, target, tax, c.s.margin),
         },
-        dayProfit: fact ? round(fact.profit * (u.orders / days) * u.buyout) : null,
+        dayProfit: fact && !noCost ? round(fact.profit * (u.orders / days) * u.buyout) : null,
       };
     }).sort((a, b) => b.perDay * b.price - a.perDay * a.price);
     return { from, to, rows, sync: sync.status() };
