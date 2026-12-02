@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -f .env ] || { echo "Нет .env: cp .env.example .env && chmod 600 .env, заполнить и повторить"; exit 2; }
 
-current() { grep -E '^RELEASE=' .env | tail -1 | cut -d= -f2-; }
+current() { { grep -E '^RELEASE=' .env || true; } | tail -1 | cut -d= -f2-; }
 set_release() { if grep -qE '^RELEASE=' .env; then sed -i "s|^RELEASE=.*|RELEASE=$1|" .env; else echo "RELEASE=$1" >> .env; fi; }
 
 if [ "${1:-}" = "--list" ]; then
@@ -45,7 +45,7 @@ else
 fi
 
 # Храним 5 последних выпусков (и их образы); включённый не трогаем
-PROJECT="$(grep -E '^COMPOSE_PROJECT_NAME=' .env | cut -d= -f2-)"; PROJECT="${PROJECT:-ozon_analytics}"
+PROJECT="$({ grep -E '^COMPOSE_PROJECT_NAME=' .env || true; } | cut -d= -f2-)"; PROJECT="${PROJECT:-ozon_analytics}"
 for r in $(ls -1t releases | tail -n +6); do
   [ "$r" = "$NEW" ] && continue
   rm -rf "releases/$r"
