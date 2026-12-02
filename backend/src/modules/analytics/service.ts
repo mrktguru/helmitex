@@ -45,7 +45,7 @@ async function loadRaw(host: AnalyticsHost, skus: string[], from: string, to: st
   }
   const adoBy = new Map(ado.map((r) => [`${r.sku}|${ymd(r.date)}`, r.amount]));
   const funBy = new Map(funnel.map((f) => [`${f.sku}|${f.date}`, f]));
-  return { accBy, adoBy, funBy, shop, schemeQty, funnel };
+  return { accBy, adoBy, funBy, shop, schemeQty, funnel, filtered: scheme !== 'all' };
 }
 type Raw = Awaited<ReturnType<typeof loadRaw>>;
 
@@ -117,6 +117,8 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     if (basis === 'accr') {
       const a = raw.accBy.get(`${sku}|${d}`);
       m = a ? moneyFromAcc(a, s, store_) : zeroMoney();
+      // начисления уже отфильтрованы по схеме при загрузке; иначе (разбивка «По схемам») — доля схемы в продажах артикула
+      if (!raw.filtered && schemeShare !== 1) m = addMoney(zeroMoney(), m, schemeShare);
     } else {
       m = zeroMoney();
       const units = (f?.orders ?? 0) * um.buyout * schemeShare;
@@ -216,10 +218,11 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       return b.length === 1 ? b[0] : mergeBuckets(c, b);
     };
     const cur = one(m0, mEnd, q.basis), prev = one(pm0, pmEnd, q.basis);
+    const breakdown = await monthBreakdown(c, m0, mEnd, q.basis);
     const schemes = q.scheme === 'all' ? { FBO: pack(one(m0, mEnd, q.basis, 'FBO')), FBS: pack(one(m0, mEnd, q.basis, 'FBS')) } : null;
     const days = dateRange(q.from, q.to);
     return {
-      month: { key: q.month, days: dateRange(m0, mEnd).length, cur: pack(cur), prev: pack(prev), schemes },
+      month: { key: q.month, days: dateRange(m0, mEnd).length, cur: pack(cur), prev: pack(prev), schemes, breakdown },
       daily: bucketize(c, days, q.basis, 'day', all, true).map(pack),
       buckets: bucketize(c, days, q.basis, q.gran, all, true).map(pack),
       shopFees: shopFeeList(c, m0, mEnd),
@@ -230,6 +233,31 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     let m = zeroMoney(); const f: any = {}; let days = 0; const dates: string[] = [];
     for (const b of list) { m = addMoney(m, b); for (const k of ['views', 'pdp', 'carts', 'orders', 'adOrders', 'ordRev', 'buyer', 'searchViews', 'adViews', 'adClicks', 'adCarts', 'posSum', 'posN']) f[k] = (f[k] ?? 0) + (b as any)[k]; days += b.days; dates.push(...b.dates); }
     return { key: list[0]?.key ?? '', days, dates, ...finish(m, taxFor(c.s.tax, dates[0] ?? todayMsk()), c.s.margin), ...f };
+  }
+  // Что внутри строк «Куда уходят деньги»: по артикулам, по кампаниям, по типам расходов магазина
+  async function monthBreakdown(c: Ctx, from: string, to: string, basis: Basis) {
+    const days = dateRange(from, to);
+    const skus = c.products.map((p) => {
+      let m = zeroMoney();
+      for (const d of days) m = addMoney(m, skuDay(c.raw, c.s, store, p.sku, d, basis, c.um.get(p.sku)!, c.costAt, c.share(p.sku)));
+      const o: Record<string, unknown> = { sku: p.sku, name: p.name, image: p.image };
+      for (const [k, v] of Object.entries(m)) o[k] = round(v);
+      return o;
+    }).filter((x: any) => x.rev || x.ads || x.cost);
+    const campaigns = (await host.campaigns?.(from, to, c.skus).catch(() => null)) ?? null;
+    // расходы магазина — так же, как в строке: подписки делятся на 30 дней, прочее — фактом
+    const shop = new Map<string, number>();
+    for (const d of days) for (let i = 0; i < 30; i++) for (const [k, v] of Object.entries(c.raw.shop.get(addDays(d, -i)) ?? {})) {
+      const cat = store.feeType(c.s, k).cat;
+      if (cat === 'subscription') shop.set(k, (shop.get(k) ?? 0) + v / 30);
+      else if (cat === 'shop' && i === 0) shop.set(k, (shop.get(k) ?? 0) + v);
+    }
+    const charged = new Map<string, number>();
+    for (const d of days) for (const [k, v] of Object.entries(c.raw.shop.get(d) ?? {})) charged.set(k, (charged.get(k) ?? 0) + v);
+    return {
+      skus, campaigns: campaigns?.map((x) => ({ ...x, spend: round(x.spend), ordersMoney: round(x.ordersMoney) })) ?? null,
+      shop: [...shop].map(([k, v]) => ({ key: k, ...store.feeType(c.s, k), amount: round(v), charged: round(charged.get(k) ?? 0) })).filter((x) => Math.abs(x.amount) >= 0.5).sort((a, b) => b.amount - a.amount),
+    };
   }
   function shopFeeList(c: Ctx, from: string, to: string) {
     const by = new Map<string, number>();

@@ -4,7 +4,7 @@ import prisma from './prisma/client';
 import { createAnalytics, AnalyticsHost, FunnelDay } from './modules/analytics';
 import { ozon, ozonGet } from './services/ozon';
 import { perfConfigured, perfReport } from './services/perf';
-import { ensureDataBg } from './services/ads';
+import { campaignMeta, ensureDataBg } from './services/ads';
 import { getCharts } from './services/adsCharts';
 import type { AuthRequest } from './middleware/auth';
 
@@ -45,6 +45,16 @@ const host: AnalyticsHost = {
     return { series: c.series.map((x: any) => ({ date: x.date, local: x.local ?? null })), clusters: c.clusters, shippedFrom: c.shippedFrom };
   },
 
+  async campaigns(from, to, skus) {
+    const [rows, meta] = await Promise.all([
+      prisma.adDayCampaign.groupBy({ by: ['campaignId'], where: { sku: { in: skus }, date: { gte: dt(from), lte: dt(to) } }, _sum: { views: true, clicks: true, toCart: true, orders: true, ordersMoney: true, spend: true } }),
+      campaignMeta().catch(() => null),
+    ]);
+    return rows.map((r) => {
+      const c = meta?.cpcAll.find((x) => x.id === r.campaignId);
+      return { id: r.campaignId, title: c?.title ?? `Кампания ${r.campaignId}`, state: c?.state ?? null, views: r._sum.views ?? 0, clicks: r._sum.clicks ?? 0, carts: r._sum.toCart ?? 0, orders: r._sum.orders ?? 0, ordersMoney: r._sum.ordersMoney ?? 0, spend: r._sum.spend ?? 0 };
+    }).filter((x) => x.spend > 0 || x.clicks > 0).sort((a, b) => b.spend - a.spend);
+  },
   async log(sku, kind, text, actor) {
     await prisma.adJournal.create({ data: { sku, kind, text, at: new Date(), source: 'MANUAL', userEmail: actor.email } });
   },

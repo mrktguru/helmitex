@@ -38,6 +38,8 @@ export interface AnalyticsHost {
   ensureFunnel?(from: string, to: string): Promise<void>;
   /** Кластеры, отгрузки, доля локальных — если хозяин их считает */
   charts?(sku: string, from: string, to: string): Promise<HostCharts | null>;
+  /** Рекламные кампании с оплатой за клики за период — для раскрытия «Реклама: клики» (необязательно) */
+  campaigns?(from: string, to: string, skus: string[]): Promise<{ id: string; title: string; state: string | null; views: number; clicks: number; carts: number; orders: number; ordersMoney: number; spend: number }[]>;
   /** Журнал изменений: запись и чтение (необязательно) */
   log?(sku: string, kind: string, text: string, actor: Actor): Promise<void>;
   journal?(sku: string, from: string, to: string): Promise<{ at: string; text: string }[]>;
