@@ -3,8 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DIR="$PWD"
-set -a; . ./.env; set +a
-NAME="${COMPOSE_PROJECT_NAME:-ozon_analytics}"; NAME="${NAME//_/-}"
+# значение из .env (файл не выполняется: в значениях бывают пробелы)
+envv() { { grep -E "^$1=" .env || true; } | tail -1 | cut -d= -f2-; }
+NAME="$(envv COMPOSE_PROJECT_NAME)"; NAME="${NAME:-ozon_analytics}"; NAME="${NAME//_/-}"
 
 unit() { # имя, описание, команда, расписание
   cat > "/etc/systemd/system/$1.service" <<EOF

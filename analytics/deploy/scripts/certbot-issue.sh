@@ -3,8 +3,9 @@
 # Нужно: DNS домена указывает на этот сервер, порт 80 доходит до nginx приложения.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-set -a; . ./.env; set +a
-: "${DOMAIN:?нет DOMAIN в .env}"
+# значение из .env (файл не выполняется: в значениях бывают пробелы)
+envv() { { grep -E "^$1=" .env || true; } | tail -1 | cut -d= -f2-; }
+DOMAIN="$(envv DOMAIN)"; : "${DOMAIN:?нет DOMAIN в .env}"
 if [ -n "${1:-}" ]; then CONTACT=(-m "$1"); else CONTACT=(--register-unsafely-without-email); fi
 
 mkdir -p data/certbot/conf data/certbot/www
