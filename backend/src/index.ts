@@ -29,6 +29,8 @@ import { startChartsSync } from './services/adsCharts';
 import { startQueriesSync } from './services/adsQueries';
 import { runAllBidders } from './services/bidder';
 import { errorHandler } from './middleware/errorHandler';
+import { authMiddleware } from './middleware/auth';
+import { analytics } from './analyticsHost';
 
 const app = express();
 
@@ -65,6 +67,7 @@ app.use('/api/stock', markingRouter);
 app.use('/api/stock', wbRouter);
 app.use('/api/stock', ozonFbsRouter);
 app.use('/api/ads', adsRouter);
+app.use('/api/analytics', authMiddleware, analytics.router);
 app.use('/api', batchesRouter);
 
 app.use(errorHandler);
@@ -85,6 +88,8 @@ if (ozonConfigured()) {
   startAdsSync(runAllBidders);
   startChartsSync();
   startQueriesSync();
+  // Аналитика: начисления по статьям и оплата за заказ по SKU — раз в 3 часа
+  analytics.start();
 }
 
 export default app;

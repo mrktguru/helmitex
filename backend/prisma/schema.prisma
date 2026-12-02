@@ -833,3 +833,59 @@ model OzonFbsDay {
   actAt      DateTime?
   lastError  String?
 }
+
+// ─────────────── Модуль «Аналитика» (юнит-экономика) — переносимый, таблицы с префиксом Ue ───────────────
+// Код: backend/src/modules/analytics. Чтобы подключить в другом проекте — скопировать эти модели и модуль (см. README модуля).
+
+// Себестоимость артикула с даты (история: прошлые периоды считаются по действовавшей тогда)
+model UeCost {
+  id        String   @id @default(uuid())
+  sku       String
+  from      DateTime @db.Date
+  cost      Float
+  userEmail String?
+  createdAt DateTime @default(now())
+
+  @@index([sku, from])
+}
+
+// Настройки модуля: налоги по периодам, маржа, типы начислений, план ДРР по артикулам
+model UeSetting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+// Начисления Ozon (/v1/finance/accrual/by-day), свёрнутые по дню × SKU × схема × статья.
+// sku = '' — расходы магазина без товара (подписки, прочее). field: seller | buyer | sale | commission | bonus | bonusExtra |
+// coinvest | logistics | retLogistics | item:<type> | shop:<type>; qty — штуки (возвраты с минусом) для seller/retLogistics
+model UeAccrual {
+  date   DateTime @db.Date
+  sku    String
+  scheme String
+  field  String
+  amount Float    @default(0)
+  qty    Int      @default(0)
+
+  @@id([date, sku, scheme, field])
+  @@index([sku, date])
+}
+
+// «Оплата за заказ» по SKU и дню (Performance: /api/client/statistic/orders/generate/json)
+model UeAdOrder {
+  date   DateTime @db.Date
+  sku    String
+  amount Float
+  orders Int
+
+  @@id([date, sku])
+}
+
+// Какие дни уже загружены модулем
+model UeSyncDay {
+  kind      String // accruals | adOrders
+  date      DateTime @db.Date
+  fetchedAt DateTime @default(now())
+
+  @@id([kind, date])
+}

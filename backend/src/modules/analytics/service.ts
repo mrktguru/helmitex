@@ -1,0 +1,313 @@
+// Расчёты для экранов: сводка магазина, таблица артикулов (на 1 шт), карточка артикула.
+import type { AnalyticsHost, FunnelDay } from './types';
+import { Money, Result, UnitModel, addMoney, elasticity, finish, maxAds, minPrice, taxFor, unitAt, zeroMoney } from './economics';
+import { Settings, Store } from './store';
+import { DAY, Sync, addDays, dateRange, dt, todayMsk, ymd } from './sync';
+import { Catalog, PriceInfo } from './catalog';
+
+export type Basis = 'orders' | 'accr';
+export type Scheme = 'all' | 'FBO' | 'FBS';
+const round = (x: number, k = 2) => Math.round(x * 10 ** k) / 10 ** k;
+const dim = (d: string) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7), 0)).getUTCDate();
+
+interface AccDay { qty: number; rev: number; buyer: number; sale: number; commission: number; bonusExtra: number; logistics: number; retLogistics: number; retQty: number; items: Record<string, number> }
+const zeroAcc = (): AccDay => ({ qty: 0, rev: 0, buyer: 0, sale: 0, commission: 0, bonusExtra: 0, logistics: 0, retLogistics: 0, retQty: 0, items: {} });
+
+// Сырые данные за период из базы модуля и хозяина
+async function loadRaw(host: AnalyticsHost, skus: string[], from: string, to: string, scheme: Scheme) {
+  const db = host.prisma;
+  const [acc, ado, funnel] = await Promise.all([
+    db.ueAccrual.findMany({ where: { date: { gte: dt(from), lte: dt(to) } } }),
+    db.ueAdOrder.findMany({ where: { date: { gte: dt(from), lte: dt(to) } } }),
+    host.funnel(skus, from, to),
+  ]);
+  const accBy = new Map<string, AccDay>(); // sku|date
+  const shop = new Map<string, Record<string, number>>(); // date → shop:<t> → ₽ (положительные — расход)
+  const schemeQty = new Map<string, { FBO: number; FBS: number }>();
+  for (const r of acc) {
+    const d = ymd(r.date);
+    if (!r.sku) { const m = shop.get(d) ?? {}; m[r.field] = (m[r.field] ?? 0) - r.amount; shop.set(d, m); continue; }
+    if (r.field === 'seller' && r.scheme) { const s = schemeQty.get(r.sku) ?? { FBO: 0, FBS: 0 }; if (r.scheme === 'FBS') s.FBS += r.qty; else s.FBO += r.qty; schemeQty.set(r.sku, s); }
+    if (scheme !== 'all' && r.scheme && r.scheme !== scheme) continue;
+    const k = `${r.sku}|${d}`; const a = accBy.get(k) ?? zeroAcc();
+    switch (r.field) {
+      case 'seller': a.rev += r.amount; a.qty += r.qty; break;
+      case 'buyer': a.buyer += r.amount; break;
+      case 'sale': a.sale += r.amount; break;
+      case 'commission': a.commission += r.amount; break;
+      case 'bonusExtra': a.bonusExtra += r.amount; break;
+      case 'logistics': a.logistics += r.amount; break;
+      case 'retLogistics': a.retLogistics += r.amount; a.retQty += r.qty; break;
+      default: if (r.field.startsWith('item:')) a.items[r.field] = (a.items[r.field] ?? 0) + r.amount;
+    }
+    accBy.set(k, a);
+  }
+  const adoBy = new Map(ado.map((r) => [`${r.sku}|${ymd(r.date)}`, r.amount]));
+  const funBy = new Map(funnel.map((f) => [`${f.sku}|${f.date}`, f]));
+  return { accBy, adoBy, funBy, shop, schemeQty, funnel };
+}
+type Raw = Awaited<ReturnType<typeof loadRaw>>;
+
+// Деньги по начислениям (факт) из свёрнутого дня
+function moneyFromAcc(a: AccDay, s: Settings, store: Store): Money {
+  const m = zeroMoney();
+  m.units = a.qty; m.rev = a.rev;
+  m.comm = a.rev - a.sale - a.bonusExtra - a.commission; // часть цены, что оставил себе Ozon (с 01.12 — с учётом компенсации)
+  m.logi = -a.logistics; m.ret = -a.retLogistics; m.bonus = a.bonusExtra;
+  for (const [k, v] of Object.entries(a.items)) {
+    const c = store.feeType(s, k).cat;
+    if (c === 'acq') m.acq -= v; else if (c !== 'ignore') m.fees -= v;
+  }
+  return m;
+}
+
+export function createService(host: AnalyticsHost, store: Store, sync: Sync, catalog: Catalog) {
+  // Структура затрат на 1 шт по начислениям за окно (если начислений нет — тарифы Ozon)
+  function unitModels(raw: Raw, s: Settings, skus: string[], from: string, to: string, prices: Map<string, PriceInfo>, offers: Map<string, string | null>, costAt: (sku: string, d: string) => number | null) {
+    const days = dateRange(from, to);
+    // подписки и прочие расходы магазина — доля выручки
+    let shopFees = 0, shopRev = 0;
+    for (const d of days) {
+      for (const [k, v] of Object.entries(raw.shop.get(d) ?? {})) {
+        const c = store.feeType(s, k).cat;
+        if (c === 'shop') shopFees += v;
+      }
+      shopFees += subsPerDay(raw, s, d);
+    }
+    const out = new Map<string, UnitModel & { orders: number; units: number; site: number | null; ordRev: number; ads: number; hasAcc: boolean }>();
+    for (const sku of skus) {
+      let acc = zeroMoney(), buyer = 0, orders = 0, ordRev = 0, ads = 0, ordersLag = 0;
+      for (const d of days) {
+        const a = raw.accBy.get(`${sku}|${d}`); if (a) { acc = addMoney(acc, moneyFromAcc(a, s, store)); buyer += a.buyer; }
+        const f = raw.funBy.get(`${sku}|${d}`); if (f) { orders += f.orders; ordRev += f.revenue; ads += f.spendClick; }
+        ads += raw.adoBy.get(`${sku}|${d}`) ?? 0;
+        const fl = raw.funBy.get(`${sku}|${addDays(d, -3)}`); if (fl) ordersLag += fl.orders;
+      }
+      shopRev += acc.rev;
+      const pr = offers.get(sku) ? prices.get(offers.get(sku)!) : undefined;
+      const hasAcc = acc.units > 2 && acc.rev > 0;
+      const buyout = hasAcc && ordersLag > 0 ? Math.min(1, Math.max(0.3, acc.units / ordersLag)) : 0.95;
+      out.set(sku, {
+        commRate: hasAcc ? Math.max(0, acc.comm / acc.rev) : (pr?.commFbo ?? 0.2),
+        logi: hasAcc ? acc.logi / acc.units : (pr ? pr.lastMile + (pr.flowMin + pr.flowMax) / 2 : 0),
+        ret: hasAcc ? acc.ret / acc.units : 0,
+        fees: hasAcc ? acc.fees / acc.units : 0,
+        acqRate: hasAcc ? acc.acq / acc.rev : (pr && pr.sellerPrice ? pr.acquiring / pr.sellerPrice : 0.015),
+        shopRate: 0, cost: costAt(sku, to) ?? 0, buyout,
+        orders, units: acc.units, site: acc.units > 0 && buyer ? buyer / acc.units : null, ordRev, ads, hasAcc,
+      });
+    }
+    const shopRate = shopRev > 0 ? shopFees / shopRev : 0;
+    for (const u of out.values()) u.shopRate = shopRate;
+    return out;
+  }
+  // Подписки (Premium Plus и др.): списание месяца — поровну на дни месяца
+  function subsPerDay(raw: Raw, s: Settings, d: string): number {
+    const first = d.slice(0, 8) + '01';
+    let sum = 0;
+    for (const [k, v] of Object.entries(raw.shop.get(first) ?? {})) if (store.feeType(s, k).cat === 'subscription') sum += v;
+    return sum / dim(d);
+  }
+
+  // Деньги SKU за день в выбранной базе
+  function skuDay(raw: Raw, s: Settings, store_: Store, sku: string, d: string, basis: Basis, um: UnitModel, costAt: (sku: string, d: string) => number | null, schemeShare: number): Money {
+    const f = raw.funBy.get(`${sku}|${d}`);
+    const adsClick = (f?.spendClick ?? 0) * schemeShare, adsOrder = (raw.adoBy.get(`${sku}|${d}`) ?? 0) * schemeShare;
+    let m: Money;
+    if (basis === 'accr') {
+      const a = raw.accBy.get(`${sku}|${d}`);
+      m = a ? moneyFromAcc(a, s, store_) : zeroMoney();
+    } else {
+      m = zeroMoney();
+      const units = (f?.orders ?? 0) * um.buyout * schemeShare;
+      const price = f && f.orders ? f.revenue / f.orders : 0;
+      m.units = units; m.rev = units * price; m.comm = m.rev * um.commRate; m.logi = units * um.logi; m.ret = units * um.ret; m.fees = units * um.fees; m.acq = m.rev * um.acqRate;
+    }
+    m.cost = m.units * (costAt(sku, d) ?? 0);
+    m.adsClick = adsClick; m.adsOrder = adsOrder; m.ads = adsClick + adsOrder;
+    m.shop = m.rev * um.shopRate;
+    return m;
+  }
+
+  async function context(from: string, to: string, scheme: Scheme) {
+    const [s, products, costs] = await Promise.all([store.settings(), catalog.products.get(), store.costs()]);
+    const prices = await catalog.prices.get().catch(() => new Map<string, PriceInfo>());
+    const skus = products.map((p) => p.sku);
+    const winFrom = addDays(to, -27);
+    const lo = [from, winFrom, addDays(to, -34)].sort()[0];
+    await host.ensureFunnel?.(lo, to).catch(() => {});
+    await sync.ensure(lo, to);
+    const raw = await loadRaw(host, skus, lo, to, scheme);
+    const costAt = (sku: string, d: string) => costs.at(sku, d);
+    const offers = new Map(products.map((p) => [p.sku, p.offerId]));
+    const um = unitModels(raw, s, skus, winFrom, to, prices, offers, costAt);
+    const share = (sku: string) => {
+      if (scheme === 'all') return 1;
+      const q = raw.schemeQty.get(sku); const t = q ? q.FBO + q.FBS : 0;
+      return t > 0 ? (scheme === 'FBO' ? q!.FBO : q!.FBS) / t : scheme === 'FBO' ? 1 : 0;
+    };
+    return { s, products, costs, prices, skus, raw, costAt, um, share, offers };
+  }
+  type Ctx = Awaited<ReturnType<typeof context>>;
+
+  // Корзина: деньги + воронка; finish — с налогом периода
+  interface Bucket extends Result { key: string; days: number; dates: string[]; views: number; pdp: number; carts: number; orders: number; adOrders: number; ordRev: number; buyer: number; searchViews: number; adViews: number; adClicks: number; adCarts: number; posSum: number; posN: number }
+  function funnelOf(raw: Raw, skus: string[], d: string, share: (sku: string) => number) {
+    const o = { views: 0, pdp: 0, carts: 0, orders: 0, adOrders: 0, ordRev: 0, searchViews: 0, adViews: 0, adClicks: 0, adCarts: 0, posSum: 0, posN: 0, buyer: 0 };
+    for (const sku of skus) {
+      const f = raw.funBy.get(`${sku}|${d}`); const k = share(sku);
+      if (f) {
+        o.views += f.views * k; o.pdp += f.pdpViews * k; o.carts += f.toCart * k; o.orders += f.orders * k; o.adOrders += Math.min(f.adOrders, f.orders) * k; o.ordRev += f.revenue * k;
+        o.searchViews += f.searchViews * k; o.adViews += f.adViews * k; o.adClicks += f.adClicks * k; o.adCarts += f.adCarts * k;
+        if (f.position != null) { o.posSum += f.position; o.posN++; }
+      }
+      const a = raw.accBy.get(`${sku}|${d}`); if (a) o.buyer += a.buyer;
+    }
+    return o;
+  }
+  function dayBucket(c: Ctx, d: string, basis: Basis, skus: string[], shopLevel: boolean) {
+    let m = zeroMoney();
+    for (const sku of skus) m = addMoney(m, skuDay(c.raw, c.s, store, sku, d, basis, c.um.get(sku)!, c.costAt, c.share(sku)));
+    if (shopLevel) {
+      // расходы магазина — фактом за день, а не долей
+      let fees = subsPerDay(c.raw, c.s, d);
+      for (const [k, v] of Object.entries(c.raw.shop.get(d) ?? {})) if (store.feeType(c.s, k).cat === 'shop') fees += v;
+      m.shop = fees;
+    }
+    return { m, f: funnelOf(c.raw, skus, d, c.share) };
+  }
+  function bucketize(c: Ctx, days: string[], basis: Basis, gran: 'day' | 'week' | 'month', skus: string[], shopLevel: boolean): Bucket[] {
+    const map = new Map<string, { m: Money; f: ReturnType<typeof funnelOf>; dates: string[] }>();
+    for (const d of days) {
+      const k = gran === 'day' ? d : gran === 'month' ? d.slice(0, 7) : addDays(d, -((new Date(d + 'T12:00:00Z').getUTCDay() + 6) % 7));
+      const x = dayBucket(c, d, basis, skus, shopLevel);
+      const b = map.get(k);
+      if (!b) map.set(k, { m: x.m, f: x.f, dates: [d] });
+      else { b.m = addMoney(b.m, x.m); for (const key of Object.keys(b.f) as (keyof typeof b.f)[]) b.f[key] += x.f[key]; b.dates.push(d); }
+    }
+    return [...map].map(([key, b]) => {
+      const r = finish(b.m, taxFor(c.s.tax, b.dates[0]), c.s.margin);
+      return { key, days: b.dates.length, dates: b.dates, ...r, ...b.f };
+    });
+  }
+  const pack = (b: Bucket) => {
+    const o: Record<string, unknown> = { key: b.key, days: b.days };
+    for (const [k, v] of Object.entries(b)) if (typeof v === 'number') o[k] = round(v);
+    o.position = b.posN ? round(b.posSum / b.posN, 1) : null;
+    return o;
+  };
+
+  // ───────── Сводка магазина ─────────
+  async function summary(q: { from: string; to: string; gran: 'day' | 'week' | 'month'; basis: Basis; scheme: Scheme; month: string }) {
+    const today = todayMsk();
+    const m0 = q.month + '-01', mEnd = [addDays(m0, dim(m0) - 1), today].sort()[0];
+    const pm0 = ymd(new Date(Date.UTC(+q.month.slice(0, 4), +q.month.slice(5, 7) - 2, 1))), pmEnd = addDays(m0, -1);
+    const lo = [q.from, pm0].sort()[0], hi = [q.to, mEnd].sort().reverse()[0];
+    const c = await context(lo, hi, q.scheme);
+    const all = c.skus;
+    const one = (from: string, to: string, basis: Basis, scheme?: Scheme) => {
+      const keep = c.share;
+      if (scheme) c.share = (sku: string) => { const qq = c.raw.schemeQty.get(sku); const t = qq ? qq.FBO + qq.FBS : 0; return t > 0 ? (scheme === 'FBO' ? qq!.FBO : qq!.FBS) / t : scheme === 'FBO' ? 1 : 0; };
+      const b = bucketize(c, dateRange(from, to), basis, 'month', all, true);
+      c.share = keep;
+      // несколько месяцев → одна корзина
+      return b.length === 1 ? b[0] : mergeBuckets(c, b);
+    };
+    const cur = one(m0, mEnd, q.basis), prev = one(pm0, pmEnd, q.basis);
+    const schemes = q.scheme === 'all' ? { FBO: pack(one(m0, mEnd, q.basis, 'FBO')), FBS: pack(one(m0, mEnd, q.basis, 'FBS')) } : null;
+    const days = dateRange(q.from, q.to);
+    return {
+      month: { key: q.month, days: dateRange(m0, mEnd).length, cur: pack(cur), prev: pack(prev), schemes },
+      daily: bucketize(c, days, q.basis, 'day', all, true).map(pack),
+      buckets: bucketize(c, days, q.basis, q.gran, all, true).map(pack),
+      shopFees: shopFeeList(c, m0, mEnd),
+      sync: sync.status(), perf: !!host.perfReport,
+    };
+  }
+  function mergeBuckets(c: Ctx, list: Bucket[]): Bucket {
+    let m = zeroMoney(); const f: any = {}; let days = 0; const dates: string[] = [];
+    for (const b of list) { m = addMoney(m, b); for (const k of ['views', 'pdp', 'carts', 'orders', 'adOrders', 'ordRev', 'buyer', 'searchViews', 'adViews', 'adClicks', 'adCarts', 'posSum', 'posN']) f[k] = (f[k] ?? 0) + (b as any)[k]; days += b.days; dates.push(...b.dates); }
+    return { key: list[0]?.key ?? '', days, dates, ...finish(m, taxFor(c.s.tax, dates[0] ?? todayMsk()), c.s.margin), ...f };
+  }
+  function shopFeeList(c: Ctx, from: string, to: string) {
+    const by = new Map<string, number>();
+    for (const d of dateRange(from, to)) for (const [k, v] of Object.entries(c.raw.shop.get(d) ?? {})) by.set(k, (by.get(k) ?? 0) + v);
+    return [...by].map(([k, v]) => ({ key: k, ...store.feeType(c.s, k), amount: round(v) })).sort((a, b) => b.amount - a.amount);
+  }
+
+  // ───────── Таблица артикулов: всё на 1 шт ─────────
+  async function skus(q: { window: number; scheme: Scheme; from?: string; to?: string }) {
+    const to = q.to ?? todayMsk(), from = q.from ?? addDays(to, -(q.window - 1));
+    const c = await context(from, to, q.scheme);
+    const um = unitModels(c.raw, c.s, c.skus, from, to, c.prices, c.offers, c.costAt); // окно таблицы
+    const rows = c.products.map((p) => {
+      const u = um.get(p.sku)!; const pr = p.offerId ? c.prices.get(p.offerId) : undefined;
+      const plan = c.s.skus[p.sku] ?? {};
+      const adsPlan = plan.adsPlan ?? c.s.defaults.adsPlan, target = plan.target ?? c.s.margin.target;
+      const price = pr?.sellerPrice || (u.orders ? u.ordRev / u.orders : 0);
+      const drr = u.ordRev > 0 ? u.ads / u.ordRev : 0;
+      const days = dateRange(from, to).length;
+      const tax = taxFor(c.s.tax, to);
+      const fact = price ? unitAt(u, price, drr, tax, c.s.margin) : null, planR = price ? unitAt(u, price, adsPlan, tax, c.s.margin) : null;
+      const r = fact;
+      return {
+        sku: p.sku, offerId: p.offerId, name: p.name, image: p.image, cost: c.costAt(p.sku, to), costMissing: c.costAt(p.sku, to) == null,
+        price, site: u.site, limit: pr?.minPrice ?? null, adsPlan, target, drr, buyout: u.buyout, hasAcc: u.hasAcc,
+        perDay: u.orders / days, units: u.units,
+        unit: r && {
+          comm: round(r.comm), commRate: u.commRate, logi: round(r.logi), acq: round(r.acq, 2), fees: round(r.fees), ret: round(r.ret, 2), shop: round(r.shop, 2),
+          adsPlan: round(planR!.ads), adsFact: round(fact!.ads), tax: round(r.tax), payout: round(r.payout),
+          all: round(r.comm + r.logi + r.acq + r.fees + r.ret + r.shop + r.ads + r.tax + r.cost),
+          profitFact: round(fact!.profit), profitPlan: round(planR!.profit), marginFact: fact!.margin, marginPlan: planR!.margin,
+          roi: u.cost ? fact!.profit / u.cost : null,
+          minPrice: minPrice(u, adsPlan, target, tax, c.s.margin), breakEven: minPrice(u, adsPlan, 0, tax, c.s.margin), maxDrr: maxAds(u, price, target, tax, c.s.margin),
+        },
+        dayProfit: fact ? round(fact.profit * (u.orders / days) * u.buyout) : null,
+      };
+    }).sort((a, b) => b.perDay * b.price - a.perDay * a.price);
+    return { from, to, rows, sync: sync.status() };
+  }
+
+  // ───────── Карточка артикула ─────────
+  async function card(sku: string, q: { from: string; to: string; basis: Basis }) {
+    const c = await context(q.from, q.to, 'all');
+    const p = c.products.find((x) => x.sku === sku);
+    if (!p) throw new Error(`Товар ${sku} не найден`);
+    const pr = p.offerId ? c.prices.get(p.offerId) ?? null : null;
+    const u = c.um.get(sku)!;
+    const plan = c.s.skus[sku] ?? {};
+    const adsPlan = plan.adsPlan ?? c.s.defaults.adsPlan, target = plan.target ?? c.s.margin.target;
+    const days = dateRange(q.from, q.to);
+    const series = bucketize(c, days, q.basis, 'day', [sku], false).map((b) => {
+      const f = c.raw.funBy.get(`${sku}|${b.key}`);
+      return { ...pack(b), price: f && f.orders ? round(f.revenue / f.orders) : null, spendClick: round(b.adsClick), spendCpo: round(b.adsOrder) };
+    });
+    const weeks = bucketize(c, dateRange(addDays(q.to, -59), q.to), q.basis, 'week', [sku], false).map(pack);
+    // эластичность по 90 дням (из базы хозяина)
+    const hist = await host.funnel([sku], addDays(q.to, -89), q.to);
+    const e = elasticity(hist.map((x) => ({ price: x.orders ? x.revenue / x.orders : 0, orders: x.orders })));
+    const last14 = hist.filter((x) => x.date > addDays(q.to, -14));
+    const perDay = last14.reduce((t, x) => t + x.orders, 0) / Math.max(1, last14.length);
+    const tax = taxFor(c.s.tax, q.to);
+    const price = pr?.sellerPrice || (u.orders ? u.ordRev / u.orders : 0);
+    const drr = u.ordRev > 0 ? u.ads / u.ordRev : 0;
+    const charts = await host.charts?.(sku, q.from, q.to).catch(() => null) ?? null;
+    const actions = await catalog.actionsOf(sku).catch(() => []);
+    return {
+      product: p, price: pr, actions,
+      model: { ...u, cost: c.costAt(sku, q.to), costMissing: c.costAt(sku, q.to) == null },
+      plan: { adsPlan, target, drr, perDay, elasticity: e, elasticityDefault: c.s.defaults.elasticity, sellPrice: price },
+      tax, margin: c.s.margin,
+      costHistory: (c.costs.history.get(sku) ?? []).slice().reverse(),
+      head: { fact: price ? unitAt(u, price, drr, tax, c.s.margin) : null, minPrice: minPrice(u, adsPlan, target, tax, c.s.margin) },
+      series, weeks,
+      charts: charts && { local: charts.series.map((x) => ({ date: x.date, local: x.local })), clusters: charts.clusters, shippedFrom: charts.shippedFrom },
+      journal: (await host.journal?.(sku, addDays(q.from, -1), q.to).catch(() => [])) ?? [],
+      sync: sync.status(),
+    };
+  }
+
+  return { summary, skus, card };
+}
+export type Service = ReturnType<typeof createService>;
+export { DAY };
