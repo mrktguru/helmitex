@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Дамп БД в backups/ (хранятся последние 14). Запускает таймер ozon-analytics-backup.
 set -euo pipefail
+umask 077
 cd "$(dirname "$0")/.."
 # значение из .env (файл не выполняется: в значениях бывают пробелы)
 envv() { { grep -E "^$1=" .env || true; } | tail -1 | cut -d= -f2-; }
