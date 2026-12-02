@@ -84,6 +84,7 @@ export default function StockLayout() {
   const footer = (
     <div className="flex flex-col gap-1 mt-auto px-2 pt-4 border-t border-slate-100 text-sm">
       <button onClick={() => navigate('/projects')} className="text-left text-slate-600 hover:text-slate-900 py-1">Этикетки и коды ЧЗ →</button>
+      <NavLink to="/stock/analytics" className={({ isActive }) => clsx('text-left py-1', isActive ? 'text-brand-700 font-semibold' : 'text-slate-600 hover:text-slate-900')}>Аналитика →</NavLink>
       <div className="text-xs text-slate-400 truncate pt-2">{user?.email}</div>
       <button onClick={logout} className="text-left text-xs text-slate-500 hover:text-slate-800 py-1">Выйти</button>
     </div>

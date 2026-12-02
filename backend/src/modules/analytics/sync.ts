@@ -54,7 +54,7 @@ export function createSync(host: AnalyticsHost) {
             const sku = String(p.sku); const c = p.commission; const qty = p.quantity ?? 1;
             const sale = num(c?.sale_amount); const sign = sale < 0 ? -1 : 1;
             if (c) {
-              const seller = num(c.seller_price);
+              const seller = num(c.seller_price) * qty; // seller_price — за 1 шт, sale_amount и sale_price — за всю строку
               put(sku, scheme, 'seller', seller, sign * qty);
               put(sku, scheme, 'buyer', num(c.sale_price));
               put(sku, scheme, 'sale', sale);
@@ -77,7 +77,7 @@ export function createSync(host: AnalyticsHost) {
     } while (last);
     await db.$transaction(async (tx) => {
       await tx.ueAccrual.deleteMany({ where: { date: dt(date) } });
-      if (acc.size) await tx.ueAccrual.createMany({ data: [...acc].map(([k, v]) => { const [sku, scheme, field] = k.split('|'); return { date: dt(date), sku, scheme, field, amount: round(v.amount), qty: v.qty }; }) });
+      if (acc.size) await tx.ueAccrual.createMany({ data: [...acc].map(([k, v]) => { const [sku, scheme, field] = k.split('|'); return { date: dt(date), sku, scheme, field, amount: round(v.amount), qty: v.qty }; }), skipDuplicates: true });
     }, { timeout: 60_000 });
   }
   async function syncAccruals(from: string, to: string, refreshLast = 10) {
@@ -104,7 +104,7 @@ export function createSync(host: AnalyticsHost) {
       await db.$transaction(async (tx) => {
         await tx.ueAdOrder.deleteMany({ where: { date: { gte: dt(a), lte: dt(b) } } });
         const rows = [...by].filter(([k]) => span.includes(k.slice(0, 10))).map(([k, v]) => ({ date: dt(k.slice(0, 10)), sku: k.slice(11), amount: round(v.amount), orders: v.orders }));
-        if (rows.length) await tx.ueAdOrder.createMany({ data: rows });
+        if (rows.length) await tx.ueAdOrder.createMany({ data: rows, skipDuplicates: true });
       });
       await mark('adOrders', span);
       i = j + 1;

@@ -1,0 +1,33 @@
+// Те же формулы, что на сервере (backend/src/modules/analytics/economics.ts) — для калькулятора и сценариев без запроса.
+export type TaxMode = 'usn6' | 'usn15' | 'usnvat' | 'osno';
+export interface TaxPeriod { from: string; mode: TaxMode; rate: number; vat: number; profitTax: number }
+export interface MarginCfg { mode: 'price' | 'payout' | 'roi'; afterTax: boolean; target: number }
+export interface UnitModel { commRate: number; logi: number; ret: number; fees: number; acqRate: number; shopRate: number; cost: number; buyout: number }
+
+export function taxOf(t: TaxPeriod, rev: number, pre: number, services: number): number {
+  if (rev <= 0 && pre <= 0) return 0;
+  switch (t.mode) {
+    case 'usn6': return rev * t.rate / 100;
+    case 'usn15': return Math.max(pre * t.rate / 100, rev * 0.01);
+    case 'usnvat': { const vat = rev * t.vat / (100 + t.vat); return vat + (rev - vat) * t.rate / 100; }
+    case 'osno': { const k = t.vat / (100 + t.vat); const vat = (rev - services) * k; return vat + Math.max(pre - vat, 0) * t.profitTax / 100; }
+  }
+}
+export interface Unit { price: number; comm: number; logi: number; acq: number; fees: number; ret: number; shop: number; ads: number; cost: number; payout: number; tax: number; pre: number; net: number; profit: number; margin: number | null }
+export function unitAt(u: UnitModel, price: number, ads: number, t: TaxPeriod, mc: MarginCfg): Unit {
+  const comm = price * u.commRate, acq = price * u.acqRate, shop = price * u.shopRate, adsR = price * ads;
+  const payout = price - comm - u.logi - acq - u.fees - u.ret;
+  const pre = payout - shop - u.cost - adsR;
+  const tax = taxOf(t, price, pre, comm + u.logi + acq + u.fees + u.ret + adsR + shop);
+  const net = pre - tax, profit = mc.afterTax ? net : pre;
+  const base = mc.mode === 'price' ? price : mc.mode === 'payout' ? payout : u.cost;
+  return { price, comm, logi: u.logi, acq, fees: u.fees, ret: u.ret, shop, ads: adsR, cost: u.cost, payout, tax, pre, net, profit, margin: base > 0 ? profit / base : null };
+}
+export function minPrice(u: UnitModel, ads: number, target: number, t: TaxPeriod, mc: MarginCfg): number | null {
+  const ok = (p: number) => (unitAt(u, p, ads, t, mc).margin ?? -1) >= target / 100;
+  let hi = Math.max(100, u.cost * 3);
+  while (!ok(hi)) { hi *= 2; if (hi > 1e6) return null; }
+  let lo = 1;
+  while (hi - lo > 1) { const m = Math.floor((lo + hi) / 2); if (ok(m)) hi = m; else lo = m; }
+  return hi;
+}
