@@ -19,6 +19,26 @@ function Editable({ value, suffix = '', onSave, label }: { value: number | null;
     onKeyDown={(e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') setEdit(false); }} aria-label={label}
     className="w-20 h-7 text-right border border-brand-400 rounded px-1.5 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-brand-300" />;
 }
+// Органика и реклама — цвета как в «Аналитике рекламы»
+const ORG = '#EB6834', ORG_INK = '#B4461C', AD = '#0A9A8E', AD_INK = '#0A6F67';
+// Прибыль на 1 шт: крупно — смешанная (факт или план), под ней органическая и рекламная продажа, ниже — доля органики в заказах
+function ProfitPair({ r, profit, adm }: { r: any; profit: number | null; adm: 'fact' | 'plan' }) {
+  const u = r.unit; const share = r.orgShare as number | null;
+  const tipMix = adm === 'fact' ? `Смешанная: реклама ${pc(r.drr, 0)} делится на все продажи. По плану ДРР — ${rub(u.profitPlan)}` : `По плану ДРР ${pc(r.adsPlan, 0)}. Факт — ${rub(u.profitFact)}`;
+  return (
+    <div className="flex flex-col items-end gap-1 min-w-[170px]">
+      <span className={clsx('font-mono tabular-nums font-semibold text-[14px]', neg(profit))} title={tipMix}>{rub(profit)}</span>
+      <span className="flex items-center gap-2 font-mono text-[11.5px]">
+        <span className="flex items-center gap-1" style={{ color: ORG_INK }} title={`Органическая продажа — без рекламы: ${rub(u.profitOrg)} с каждой штуки`}><i className="w-[7px] h-[7px] rounded-full inline-block" style={{ background: ORG }} />{rub(u.profitOrg)}</span>
+        {u.profitAd != null
+          ? <span className={clsx('flex items-center gap-1', u.profitAd < 0 && 'text-red-700')} style={u.profitAd >= 0 ? { color: AD_INK } : undefined} title={`Рекламная продажа — реклама на рекламный заказ ${rub(u.adPerOrder)} (весь расход ÷ заказы, засчитанные рекламе): ${rub(u.profitAd)} с каждой штуки`}><i className="w-[7px] h-[7px] rounded-full inline-block" style={{ background: AD }} />{rub(u.profitAd)}</span>
+          : <span className="text-slate-400" title="Рекламных заказов за окно не было">● —</span>}
+      </span>
+      {share != null && <span className="flex h-1 w-[150px] rounded-full overflow-hidden bg-slate-100" title={`Органика ${pc(share, 0)} заказов · реклама ${pc(1 - share, 0)} (засчитанные кампаниям за клики и по оплате за заказ)`}>
+        <span style={{ width: `${share * 100}%`, background: ORG }} /><span style={{ width: `${(1 - share) * 100}%`, background: AD }} /></span>}
+    </div>
+  );
+}
 const Two = ({ a, b, cls }: { a: React.ReactNode; b?: React.ReactNode; cls?: string }) => (
   <div className="flex flex-col items-end leading-tight"><span className={clsx('font-mono tabular-nums', cls)}>{a}</span>{b != null && <small className="font-mono text-[11px] text-slate-400">{b}</small>}</div>
 );
@@ -63,7 +83,7 @@ export default function SkuTable({ api, scheme, onOpen }: { api: AnalyticsApi; s
                 <th className={clsx(th, 'border-l')}>Комиссия</th><th className={th}>Логистика</th><th className={th}>Эквайринг</th><th className={th}>Хранение<br />и сборы</th><th className={th}>Возвраты</th><th className={th}>Подписки<br />и прочее</th>
                 <th className={clsx(th, 'border-l')}>План ДРР</th><th className={th}>Факт ДРР<br />{win} дн.</th>
                 <th className={clsx(th, 'border-l')}>Налог</th><th className={th}>Всего<br />расходов</th>
-                <th className={clsx(th, 'border-l')}>К выплате</th><th className={th}>Прибыль</th><th className={th}>Маржа</th><th className={th}>ROI</th><th className={th}>Мин. цена<br />для цели</th><th className={th}>Макс. ДРР<br />для цели</th>
+                <th className={clsx(th, 'border-l')}>К выплате</th><th className={th}>Прибыль<br /><span className="font-normal"><span style={{ color: ORG_INK }}>● орг</span> · <span style={{ color: AD_INK }}>● рекл</span></span></th><th className={th}>Маржа<br /><span className="font-normal">орг · рекл</span></th><th className={th}>ROI</th><th className={th}>Мин. цена<br />для цели</th><th className={th}>Макс. ДРР<br />для цели</th>
                 <th className={clsx(th, 'border-l')}>Выкуп</th><th className={th}>Заказов<br />в день</th><th className={th}>Прибыль<br />в день</th>
               </tr>
             </thead>
@@ -89,8 +109,11 @@ export default function SkuTable({ api, scheme, onOpen }: { api: AnalyticsApi; s
                       <td className={clsx(td, 'border-l border-l-slate-200')}><Two a={rub(u.tax)} b={pc(u.tax / r.price, 1)} /></td>
                       <td className={td}><Two a={rub(u.all)} b={pc(u.all / r.price, 0)} /></td>
                       <td className={clsx(td, 'border-l border-l-slate-200')}><Two a={rub(u.payout)} b={pc(u.payout / r.price, 0)} /></td>
-                      <td className={td}><Two a={<b>{rub(profit)}</b>} b={adm === 'fact' ? `план ${rub(u.profitPlan)}` : `факт ${rub(u.profitFact)}`} cls={neg(profit)} /></td>
-                      <td className={clsx(td, 'font-mono', margin != null && margin * 100 < r.target ? 'text-red-700' : '')}>{pc(margin)}</td>
+                      <td className={td}><ProfitPair r={r} profit={profit} adm={adm} /></td>
+                      <td className={td}><div className="flex flex-col items-end leading-tight">
+                        <span className={clsx('font-mono tabular-nums', margin != null && margin * 100 < r.target ? 'text-red-700' : '')}>{pc(margin)}</span>
+                        <span className="font-mono text-[11px] mt-0.5"><span style={{ color: ORG_INK }}>{pc(u.marginOrg, 0)}</span><span className="text-slate-300"> · </span><span className={u.marginAd != null && u.marginAd < 0 ? 'text-red-700' : ''} style={u.marginAd != null && u.marginAd >= 0 ? { color: AD_INK } : undefined}>{pc(u.marginAd, 0)}</span></span>
+                      </div></td>
                       <td className={clsx(td, 'font-mono', neg(u.roi))}>{pc(u.roi, 0)}</td>
                       <td className={td}><Two a={rub(u.minPrice)} b={u.minPrice > r.price ? <span className="text-red-600">выше текущей</span> : `цель ${r.target}%`} cls={u.minPrice > r.price ? 'text-red-700 font-semibold' : ''} /></td>
                       <td className={td}><Two a={u.maxDrr == null ? '—' : pc(u.maxDrr, 0)} b={u.maxDrr == null ? 'цель недостижима' : u.maxDrr < r.drr ? <span className="text-red-600">факт выше</span> : `запас ${pc(u.maxDrr - r.drr, 0)}`} /></td>
@@ -102,7 +125,7 @@ export default function SkuTable({ api, scheme, onOpen }: { api: AnalyticsApi; s
                 <td className={clsx(td, 'text-left sticky left-0 bg-slate-50')}>Магазин <span className="font-normal text-xs text-slate-500">средневзв. по штукам</span></td>
                 <td className={clsx(td, 'font-mono border-l')}>{rub(avg((r) => r.cost))}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.price))}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.site ?? r.price))}</td>
                 <td className={clsx(td, 'font-mono border-l')}>{rub(avg((r) => r.unit?.comm))}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.unit?.logi))}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.unit?.acq), 1)}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.unit?.fees))}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.unit?.ret), 1)}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.unit?.shop), 1)}</td>
-                <td className={clsx(td, 'border-l')} /><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.unit?.adsFact))}</td>
+                <td className={clsx(td, 'border-l')}><Two a={pc(avg((r) => r.adsPlan), 0)} b={rub(avg((r) => r.unit?.adsPlan))} /></td><td className={td}><Two a={pc(avg((r) => r.drr), 0)} b={rub(avg((r) => r.unit?.adsFact))} /></td>
                 <td className={clsx(td, 'font-mono border-l')}>{rub(avg((r) => r.unit?.tax))}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.unit?.all))}</td>
                 <td className={clsx(td, 'font-mono border-l')}>{rub(avg((r) => r.unit?.payout))}</td><td className={clsx(td, 'font-mono', neg(avg((r) => (adm === 'fact' ? r.unit?.profitFact : r.unit?.profitPlan))))}>{rub(avg((r) => (adm === 'fact' ? r.unit?.profitFact : r.unit?.profitPlan)))}</td><td className={td} /><td className={td} /><td className={td} /><td className={td} />
                 <td className={clsx(td, 'border-l')} /><td className={clsx(td, 'font-mono')}>{fmt(rows.reduce((a, r) => a + r.perDay, 0))}</td><td className={clsx(td, 'font-mono')}>{rub(rows.reduce((a, r) => a + (r.dayProfit ?? 0), 0))}</td>
@@ -112,7 +135,7 @@ export default function SkuTable({ api, scheme, onOpen }: { api: AnalyticsApi; s
         </div>
       )}
       <p className="text-xs text-slate-500 leading-5 max-w-5xl">
-        <b>Цена продажи</b> — ваша цена после акций продавца, от неё считаются комиссия, налог и ДРР. <b>На сайте</b> — сколько в среднем заплатил покупатель (из начислений), разница — скидка Ozon. Затраты Ozon на 1 шт — по начислениям за окно; с 01.12 комиссия считается вместе с компенсацией скидки Ozon. <b>Мин. цена</b> и <b>Макс. ДРР</b> — для целевой маржи с <b>плановой</b> рекламой.
+        <b>Цена продажи</b> — ваша цена после акций продавца, от неё считаются комиссия, налог и ДРР. <b>На сайте</b> — сколько в среднем заплатил покупатель (из начислений), разница — скидка Ozon. Затраты Ozon на 1 шт — по начислениям за окно; с 01.12 комиссия считается вместе с компенсацией скидки Ozon. <b>Мин. цена</b> и <b>Макс. ДРР</b> — для целевой маржи с <b>плановой</b> рекламой. В «Прибыли» под главным числом: <b style={{ color: ORG_INK }}>органическая продажа</b> (без рекламы) и <b style={{ color: AD_INK }}>рекламная</b> (весь расход ÷ заказы, засчитанные рекламе: за клики и по оплате за заказ), полоска — доля органики в заказах. Реклама поднимает и органику, поэтому «рекламная продажа» — худший случай.
       </p>
     </div>
   );

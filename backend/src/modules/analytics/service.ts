@@ -44,8 +44,11 @@ async function loadRaw(host: AnalyticsHost, skus: string[], from: string, to: st
     accBy.set(k, a);
   }
   const adoBy = new Map(ado.map((r) => [`${r.sku}|${ymd(r.date)}`, r.amount]));
+  const adoOrd = new Map(ado.map((r) => [`${r.sku}|${ymd(r.date)}`, r.orders]));
   const funBy = new Map(funnel.map((f) => [`${f.sku}|${f.date}`, f]));
-  return { accBy, adoBy, funBy, shop, schemeQty, funnel, filtered: scheme !== 'all' };
+  // рекламные заказы дня: засчитанные кампаниям за клики + по оплате за заказ (могут пересекаться) — не больше всех заказов
+  const adOrdersOf = (sku: string, d: string) => { const f = funBy.get(`${sku}|${d}`); const all = f?.orders ?? 0; return Math.min(all, (f?.adOrders ?? 0) + (adoOrd.get(`${sku}|${d}`) ?? 0)); };
+  return { accBy, adoBy, funBy, shop, schemeQty, funnel, adOrdersOf, filtered: scheme !== 'all' };
 }
 type Raw = Awaited<ReturnType<typeof loadRaw>>;
 
@@ -75,12 +78,12 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       }
       shopFees += subsPerDay(raw, s, d);
     }
-    const out = new Map<string, UnitModel & { orders: number; units: number; site: number | null; ordRev: number; ads: number; hasAcc: boolean }>();
+    const out = new Map<string, UnitModel & { orders: number; adOrders: number; units: number; site: number | null; ordRev: number; ads: number; hasAcc: boolean }>();
     for (const sku of skus) {
-      let acc = zeroMoney(), buyer = 0, orders = 0, ordRev = 0, ads = 0, ordersLag = 0;
+      let acc = zeroMoney(), buyer = 0, orders = 0, adOrders = 0, ordRev = 0, ads = 0, ordersLag = 0;
       for (const d of days) {
         const a = raw.accBy.get(`${sku}|${d}`); if (a) { acc = addMoney(acc, moneyFromAcc(a, s, store)); buyer += a.buyer; }
-        const f = raw.funBy.get(`${sku}|${d}`); if (f) { orders += f.orders; ordRev += f.revenue; ads += f.spendClick; }
+        const f = raw.funBy.get(`${sku}|${d}`); if (f) { orders += f.orders; ordRev += f.revenue; ads += f.spendClick; adOrders += raw.adOrdersOf(sku, d); }
         ads += raw.adoBy.get(`${sku}|${d}`) ?? 0;
         const fl = raw.funBy.get(`${sku}|${addDays(d, -5)}`); if (fl) ordersLag += fl.orders;
       }
@@ -95,7 +98,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
         fees: hasAcc ? acc.fees / acc.units : 0,
         acqRate: hasAcc ? acc.acq / acc.rev : (pr && pr.sellerPrice ? pr.acquiring / pr.sellerPrice : 0.015),
         shopRate: 0, cost: costAt(sku, to) ?? 0, buyout,
-        orders, units: acc.units, site: acc.units > 0 && buyer ? buyer / acc.units : null, ordRev, ads, hasAcc,
+        orders, adOrders, units: acc.units, site: acc.units > 0 && buyer ? buyer / acc.units : null, ordRev, ads, hasAcc,
       });
     }
     const shopRate = shopRev > 0 ? shopFees / shopRev : 0;
@@ -161,7 +164,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     for (const sku of skus) {
       const f = raw.funBy.get(`${sku}|${d}`); const k = share(sku);
       if (f) {
-        o.views += f.views * k; o.pdp += f.pdpViews * k; o.carts += f.toCart * k; o.orders += f.orders * k; o.adOrders += Math.min(f.adOrders, f.orders) * k; o.ordRev += f.revenue * k;
+        o.views += f.views * k; o.pdp += f.pdpViews * k; o.carts += f.toCart * k; o.orders += f.orders * k; o.adOrders += raw.adOrdersOf(sku, d) * k; o.ordRev += f.revenue * k;
         o.searchViews += f.searchViews * k; o.adViews += f.adViews * k; o.adClicks += f.adClicks * k; o.adCarts += f.adCarts * k;
         if (f.position != null) { o.posSum += f.position; o.posN++; }
       }
@@ -272,7 +275,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const c = await context(from, to, q.scheme);
     const um = unitModels(c.raw, c.s, c.skus, from, to, c.prices, c.offers, c.costAt); // окно таблицы
     const rows = c.products.map((p) => {
-      const w = um.get(p.sku)!; const u = { ...c.um.get(p.sku)!, site: w.site, orders: w.orders, ordRev: w.ordRev, ads: w.ads, units: w.units };
+      const w = um.get(p.sku)!; const u = { ...c.um.get(p.sku)!, site: w.site, orders: w.orders, adOrders: w.adOrders, ordRev: w.ordRev, ads: w.ads, units: w.units };
       const pr = p.offerId ? c.prices.get(p.offerId) : undefined;
       const plan = c.s.skus[p.sku] ?? {};
       const adsPlan = plan.adsPlan ?? c.s.defaults.adsPlan, target = plan.target ?? c.s.margin.target;
@@ -281,17 +284,22 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       const days = dateRange(from, to).length;
       const tax = taxFor(c.s.tax, to);
       const fact = price ? unitAt(u, price, drr, tax, c.s.margin) : null, planR = price ? unitAt(u, price, adsPlan, tax, c.s.margin) : null;
+      // органическая продажа — без рекламы; рекламная — весь расход окна на рекламный заказ
+      const adPerOrder = u.adOrders > 0 ? u.ads / u.adOrders : null;
+      const org = price ? unitAt(u, price, 0, tax, c.s.margin) : null;
+      const adSale = price && adPerOrder != null ? unitAt(u, price, adPerOrder / price, tax, c.s.margin) : null;
       const r = fact;
       return {
         sku: p.sku, offerId: p.offerId, name: p.name, image: p.image, cost: c.costAt(p.sku, to), costSource: c.costSource(p.sku), netOzon: pr?.netPrice ?? null,
         price, site: u.site, limit: pr?.minPrice ?? null, adsPlan, target, drr, buyout: u.buyout, hasAcc: u.hasAcc,
-        perDay: u.orders / days, units: u.units,
+        perDay: u.orders / days, units: u.units, orgShare: u.orders > 0 ? 1 - u.adOrders / u.orders : null, adOrdersDay: u.adOrders / days,
         unit: r && {
           comm: round(r.comm), commRate: u.commRate, logi: round(r.logi), acq: round(r.acq, 2), fees: round(r.fees), ret: round(r.ret, 2), shop: round(r.shop, 2),
           adsPlan: round(planR!.ads), adsFact: round(fact!.ads), tax: round(r.tax), payout: round(r.payout),
           all: round(r.comm + r.logi + r.acq + r.fees + r.ret + r.shop + r.ads + r.tax + r.cost),
           profitFact: round(fact!.profit), profitPlan: round(planR!.profit), marginFact: fact!.margin, marginPlan: planR!.margin,
           roi: u.cost ? fact!.profit / u.cost : null,
+          profitOrg: round(org!.profit), marginOrg: org!.margin, profitAd: adSale ? round(adSale.profit) : null, marginAd: adSale?.margin ?? null, adPerOrder: adPerOrder != null ? round(adPerOrder) : null,
           minPrice: minPrice(u, adsPlan, target, tax, c.s.margin), breakEven: minPrice(u, adsPlan, 0, tax, c.s.margin), maxDrr: maxAds(u, price, target, tax, c.s.margin),
         },
         dayProfit: fact ? round(fact.profit * (u.orders / days) * u.buyout) : null,
