@@ -4,6 +4,7 @@
 #   NGINX_MODE=http   — только HTTP (первый запуск до выпуска сертификата или работа за чужим прокси)
 #   NGINX_MODE=https  — TLS, сертификат Let's Encrypt из data/certbot
 #   HTTP_BIND/HTTPS_BIND — куда слушать: 80/443 на свободном сервере, 127.0.0.1:<порт> за общим прокси
+#   RELEASE — включённый выпуск из releases/ (ставит scripts/activate.sh; у каждого выпуска свой образ — откат без пересборки)
 name: ${COMPOSE_PROJECT_NAME:-ozon_analytics}
 
 services:
@@ -23,13 +24,15 @@ services:
     networks: [internal]
 
   api:
-    build: ./app/backend
+    build: ./releases/${RELEASE:?нет RELEASE в .env — включите выпуск через scripts/activate.sh}/backend
+    image: ${COMPOSE_PROJECT_NAME:-ozon_analytics}-api:${RELEASE}
     restart: unless-stopped
     env_file: .env
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       PORT: "3200"
       NODE_ENV: production
+      APP_VERSION: ${RELEASE}
     depends_on:
       postgres: { condition: service_healthy }
     networks: [internal]
@@ -45,7 +48,7 @@ services:
       - "${HTTPS_BIND:-443}:443"
     volumes:
       - ./nginx/${NGINX_MODE:-http}:/etc/nginx/templates:ro
-      - ./app/frontend/dist:/usr/share/nginx/html:ro
+      - ./releases/${RELEASE}/frontend:/usr/share/nginx/html:ro
       - ./data/certbot/conf:/etc/letsencrypt:ro
       - ./data/certbot/www:/var/www/certbot:ro
     networks: [internal]

@@ -1,0 +1,4 @@
+# Серверы-зеркала «Аналитики Ozon»: ssh-хост (из ~/.ssh/config) и папка установки. Один магазин — одна строка.
+# Скопируйте в analytics/hosts (в git не хранится) и впишите свои.
+# shop2-server   /opt/ozon-analytics
+# shop2-server   /opt/ozon-analytics-shop3

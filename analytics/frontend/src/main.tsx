@@ -6,7 +6,7 @@ import { request, setUnauthorizedHandler } from './request';
 import './index.css';
 
 const api = createAnalyticsApi(request, '/analytics');
-type Me = { email: string; shop: string };
+type Me = { email: string; shop: string; version?: string };
 
 function Login({ onDone }: { onDone: (m: Me) => void }) {
   const [email, setEmail] = useState('');
@@ -52,6 +52,7 @@ function App() {
           <span className="font-semibold truncate">{me.shop}</span>
           <span className="flex items-center gap-4 text-slate-500">
             <span className="hidden sm:inline">{me.email}</span>
+            {me.version && <span className="hidden md:inline text-xs text-slate-400 font-mono" title="Версия приложения">{me.version}</span>}
             <button className="hover:text-slate-900" onClick={async () => { await request('/auth/logout', { method: 'POST' }).catch(() => {}); setMe(null); }}>Выйти</button>
           </span>
         </div>

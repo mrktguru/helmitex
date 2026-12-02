@@ -4,3 +4,4 @@ dist/
 # копии модуля из портала — создаются scripts/sync-module.mjs перед сборкой
 backend/src/module/
 frontend/src/module/
+hosts

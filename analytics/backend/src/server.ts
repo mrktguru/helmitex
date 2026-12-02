@@ -18,7 +18,7 @@ app.use('/api', csrfGuard);
 
 app.get('/api/health', async (_req, res) => {
   await prisma.$queryRaw`SELECT 1`;
-  res.json({ ok: true, perf: perfConfigured(), funnel: funnelState });
+  res.json({ ok: true, version: env.version, perf: perfConfigured(), funnel: funnelState });
 });
 app.use('/api/auth', authRouter);
 app.use('/api/analytics', requireAuth, analytics.router);
@@ -31,7 +31,7 @@ app.use((err: Error, _req: express.Request, res: express.Response, _next: expres
 const addDays = (s: string, k: number) => new Date(Date.parse(s + 'T00:00:00Z') + k * 86_400_000).toISOString().slice(0, 10);
 
 app.listen(env.port, () => {
-  console.log(`[analytics] API на :${env.port}, магазин «${env.shopName}», Performance API: ${perfConfigured() ? 'да' : 'нет'}`);
+  console.log(`[analytics] ${env.version}, API на :${env.port}, магазин «${env.shopName}», Performance API: ${perfConfigured() ? 'да' : 'нет'}`);
   // Модуль сам догружает начисления и «оплату за заказ» раз в 3 часа
   analytics.start();
   // Воронку и рекламу за клики — тоже раз в 3 часа, за всю историю

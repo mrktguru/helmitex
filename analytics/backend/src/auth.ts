@@ -50,5 +50,5 @@ authRouter.post('/logout', (_req, res) => {
 });
 
 authRouter.get('/me', requireAuth, (req: AuthedRequest, res) => {
-  res.json({ email: req.user!.email, shop: env.shopName });
+  res.json({ email: req.user!.email, shop: env.shopName, version: env.version });
 });
