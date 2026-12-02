@@ -39,6 +39,8 @@ analytics/
 
 ## Что нужно от нового магазина
 
+Ключи вводятся в самом приложении, не в `.env`.
+
 1. **Seller API.** Личный кабинет Ozon → Настройки → Seller API → новый ключ, получить `Client-Id` и `Api-Key`.
    - Для чтения достаточно роли только на чтение.
    - Кнопки «Обновить цену» и «Акции» в карточке требуют прав на цены и акции.
@@ -90,7 +92,7 @@ analytics/scripts/release.sh v1.0
 ssh <ssh-хост>
 cd /opt/ozon-analytics
 cp .env.example .env && chmod 600 .env
-nano .env        # DOMAIN, SHOP_NAME, POSTGRES_PASSWORD, JWT_SECRET (openssl rand -hex 32), ключи Ozon
+nano .env        # DOMAIN, POSTGRES_PASSWORD, JWT_SECRET и SECRET_KEY (openssl rand -hex 32)
 
 # 4. Локально: включить ту же версию
 analytics/scripts/release.sh v1.0
@@ -99,12 +101,16 @@ analytics/scripts/release.sh v1.0
 cd /opt/ozon-analytics
 ./scripts/certbot-issue.sh admin@example.ru      # переключает nginx на https
 sudo ./scripts/install-timers.sh                 # бэкап БД в 02:40, продление сертификата
-docker compose exec api node dist/cli/user.js set user@example.ru 'пароль-от-8-символов'
+docker compose exec api node dist/cli/user.js set admin 'пароль-от-8-символов'
 ```
 
 Войти можно только по https: у cookie сессии флаг `Secure`. Исключение — `COOKIE_SECURE=false` для локальной проверки.
 
-После входа в «⚙ Настройки» задайте себестоимость, налоговый режим и способ расчёта маржи.
+После входа откроется экран «Подключение Ozon»: туда вводятся ключи Seller API и Performance API.
+- Сервер проверяет ключи запросом в Ozon и хранит их в БД зашифрованными (AES-256-GCM, ключ шифрования — `SECRET_KEY` в `.env`). В браузер ключи не возвращаются.
+- Если ввести ключи другого кабинета (другой Client-Id), данные прежнего магазина удаляются.
+
+Затем в «⚙ Настройки» задайте себестоимость, налоговый режим и способ расчёта маржи.
 
 **Когда серверы будут не ваши** (у клиентов), исходный код туда класть не стоит. Тогда собирать образ один раз и отдавать серверам готовый образ из закрытого реестра. `activate.sh` уже работает с образом по версии, поменяется только способ доставки.
 

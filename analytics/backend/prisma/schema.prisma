@@ -15,9 +15,16 @@ datasource db {
 
 model AnUser {
   id           String   @id @default(uuid())
-  email        String   @unique
+  login        String   @unique
   passwordHash String
   createdAt    DateTime @default(now())
+}
+
+// Подключение к Ozon: ключи Seller и Performance API, зашифрованы AES-256-GCM ключом SECRET_KEY из .env (в БД ключа нет)
+model AnSecret {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
 }
 
 // Воронка по SKU и дню (Seller /v1/analytics/data)

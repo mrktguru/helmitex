@@ -1,6 +1,9 @@
 // Клиенты Ozon: Seller API и Performance API (реклама).
 // Лимиты Ozon считаются на кабинет, поэтому все запросы идут через одну очередь.
-import { env, perfConfigured } from './env';
+import { creds, perfConfigured, sellerConfigured } from './credentials';
+
+export interface SellerKeys { clientId: string; apiKey: string }
+export interface PerfKeys { clientId: string; clientSecret: string }
 
 export class OzonError extends Error {}
 export class OzonRateLimitError extends OzonError {}
@@ -20,7 +23,9 @@ const READ = /\/(list|get|info|stocks|data|count|status|prices|by-day|types)(\/|
 
 const SELLER = 'https://api-seller.ozon.ru';
 
-async function sellerCall<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+async function sellerCall<T>(method: 'GET' | 'POST', path: string, body?: unknown, keys?: SellerKeys): Promise<T> {
+  const k = keys ?? (sellerConfigured() ? { clientId: creds()!.clientId, apiKey: creds()!.apiKey } : null);
+  if (!k) throw new OzonError('Ozon не подключён: введите ключи Seller API на экране «Подключение Ozon»');
   let status = 0; let data: any = null;
   for (let attempt = 0; ; attempt++) {
     await gate('all', 120);
@@ -29,7 +34,7 @@ async function sellerCall<T>(method: 'GET' | 'POST', path: string, body?: unknow
     try {
       const res = await fetch(SELLER + path, {
         method,
-        headers: { 'Client-Id': env.ozonClientId, 'Api-Key': env.ozonApiKey, 'Content-Type': 'application/json' },
+        headers: { 'Client-Id': k.clientId, 'Api-Key': k.apiKey, 'Content-Type': 'application/json' },
         body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
       });
       status = res.status;
@@ -52,21 +57,31 @@ async function sellerCall<T>(method: 'GET' | 'POST', path: string, body?: unknow
 
 export const seller = <T = any>(path: string, body: unknown) => sellerCall<T>('POST', path, body);
 export const sellerGet = <T = any>(path: string) => sellerCall<T>('GET', path);
+/** Запрос с ключами, которые ещё не сохранены — проверка на экране подключения */
+export const sellerWith = <T = any>(keys: SellerKeys, path: string, body: unknown) => sellerCall<T>('POST', path, body, keys);
 
 // ───── Performance API ─────
 const PERF = 'https://api-performance.ozon.ru';
 let token: { value: string; until: number } | null = null;
 
-async function perfToken(): Promise<string> {
-  if (!perfConfigured()) throw new OzonError('Performance API не настроен: нет OZON_PERF_CLIENT_ID / OZON_PERF_CLIENT_SECRET');
-  if (token && Date.now() < token.until) return token.value;
+async function fetchToken(k: PerfKeys): Promise<{ value: string; until: number }> {
   const res = await fetch(PERF + '/api/client/token', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ client_id: env.perfClientId, client_secret: env.perfClientSecret, grant_type: 'client_credentials' }),
+    body: JSON.stringify({ client_id: k.clientId, client_secret: k.clientSecret, grant_type: 'client_credentials' }),
   });
   const j = await res.json().catch(() => null) as { access_token?: string; expires_in?: number } | null;
-  if (!res.ok || !j?.access_token) throw new OzonError(`Performance API: не удалось получить токен (${res.status})`);
-  token = { value: j.access_token, until: Date.now() + ((j.expires_in ?? 1800) - 120) * 1000 };
+  if (!res.ok || !j?.access_token) throw new OzonError(`Performance API: не удалось получить токен (${res.status}) — проверьте client_id и client_secret`);
+  return { value: j.access_token, until: Date.now() + ((j.expires_in ?? 1800) - 120) * 1000 };
+}
+/** Проверка ключей Performance до сохранения */
+export async function checkPerf(k: PerfKeys): Promise<void> { await fetchToken(k); }
+export function resetPerfToken() { token = null; }
+
+async function perfToken(): Promise<string> {
+  if (!perfConfigured()) throw new OzonError('Performance API не подключён: введите ключи на экране «Подключение Ozon»');
+  if (token && Date.now() < token.until) return token.value;
+  const c = creds()!;
+  token = await fetchToken({ clientId: c.perfClientId, clientSecret: c.perfClientSecret });
   return token.value;
 }
 

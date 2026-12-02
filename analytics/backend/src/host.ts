@@ -1,7 +1,7 @@
 // Адаптер «хозяина» для модуля «Аналитика» в самостоятельном приложении:
 // товары — из Ozon, воронка и реклама — из своих таблиц An*, журнал — AnJournal.
 import prisma from './prisma';
-import { perfConfigured } from './env';
+import { perfConfigured } from './credentials';
 import { perfReport, seller, sellerGet } from './ozon';
 import { campaigns, ensureFunnelBg } from './funnel';
 import { createAnalytics, type AnalyticsHost, type FunnelDay, type ProductRef } from './module';
@@ -11,6 +11,7 @@ const ymd = (d: Date) => d.toISOString().slice(0, 10);
 
 // Товары магазина: все не архивные карточки (product_id → SKU Ozon), кэш 30 минут
 let productsCache: { at: number; list: ProductRef[] } | null = null;
+export function resetProducts() { productsCache = null; }
 async function products(): Promise<ProductRef[]> {
   if (productsCache && Date.now() - productsCache.at < 30 * 60_000) return productsCache.list;
   const ids: number[] = [];
@@ -39,7 +40,8 @@ const host: AnalyticsHost = {
   prisma: prisma as any,
   seller: (path, body) => seller(path, body),
   sellerGet: (path) => sellerGet(path),
-  perfReport: perfConfigured() ? (path, body) => perfReport(path, body) : undefined,
+  // ключи Performance могут появиться и пропасть на ходу — модуль проверяет host.perfReport при каждом обращении
+  get perfReport() { return perfConfigured() ? <T = any>(path: string, body: unknown) => perfReport<T>(path, body) : undefined; },
   products,
 
   async funnel(skus, from, to) {

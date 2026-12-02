@@ -1,7 +1,7 @@
 // Воронка и реклама за клики по SKU и дню — то, что в портале Helmitex загружает раздел «Аналитика рекламы».
 // Здесь приложение загружает это само: Seller /v1/analytics/data и Performance /api/client/statistics/json.
 import prisma from './prisma';
-import { perfConfigured } from './env';
+import { perfConfigured, sellerConfigured } from './credentials';
 import { OzonError, perf, perfReport, seller, sleep } from './ozon';
 
 const DAY = 86_400_000;
@@ -105,6 +105,8 @@ async function syncSeller(dates: string[]) {
 // ───── Кампании за клики (Performance) ─────
 export interface Campaign { id: string; title: string; state: string; updatedAt: string | null }
 let meta: { at: number; list: Campaign[] } | null = null;
+/** Сменился магазин — забыть кэш кампаний и режим «без Premium» */
+export function resetFunnel() { meta = null; funnelState.limited = false; funnelState.error = null; }
 export async function campaigns(): Promise<Campaign[]> {
   if (!perfConfigured()) return [];
   if (meta && Date.now() - meta.at < 10 * 60_000) return meta.list;
@@ -152,6 +154,7 @@ async function syncPerf(dates: string[]) {
 let running: Promise<void> | null = null;
 export async function ensureFunnel(from: string, to: string, force = false): Promise<void> {
   while (running) await running.catch(() => {});
+  if (!sellerConfigured()) return;
   const dates = dateRange(from, to);
   running = (async () => {
     try {
@@ -172,6 +175,7 @@ export async function ensureFunnel(from: string, to: string, force = false): Pro
 }
 
 export async function ensureFunnelBg(from: string, to: string): Promise<void> {
+  if (!sellerConfigured()) return;
   const have = await prisma.anSyncDay.count({ where: { kind: 'seller', date: { gte: dt(from), lte: dt(to) } } });
   const job = ensureFunnel(from, to).catch((e) => console.warn('[funnel]', (e as Error).message));
   if (have === 0) await job;
