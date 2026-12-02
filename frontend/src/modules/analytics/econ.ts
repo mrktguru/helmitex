@@ -33,3 +33,12 @@ export function minPrice(u: UnitModel, ads: number, target: number, t: TaxPeriod
   while (hi - lo > 1) { const m = Math.floor((lo + hi) / 2); if (ok(m)) hi = m; else lo = m; }
   return hi;
 }
+/** Максимальная доля рекламы в цене, при которой маржа ≥ target % (null — недостижимо и без рекламы) */
+export function maxAds(u: UnitModel, price: number, target: number, t: TaxPeriod, mc: MarginCfg): number | null {
+  const ok = (a: number) => (unitAt(u, price, a, t, mc).margin ?? -1) >= target / 100;
+  if (!ok(0)) return null;
+  if (ok(1)) return 1;
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 30; i++) { const mid = (lo + hi) / 2; if (ok(mid)) lo = mid; else hi = mid; }
+  return lo;
+}

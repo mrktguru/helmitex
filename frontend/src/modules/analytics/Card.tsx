@@ -3,6 +3,7 @@ import clsx from 'clsx';
 import type { AnalyticsApi, Basis } from './api';
 import { HeatTable, Metric, derive } from './heat';
 import { Clusters, DayTip, Flows, Legend, MultiPanel } from './charts';
+import UnitCalc from './calc';
 import { unitAt, minPrice as minP, UnitModel } from './econ';
 import { C, Modal, Panel, ProductImg, Seg, Switch, btnP, btnS, dm, fmt, neg, numIn, parse, pc, rub, todayMsk } from './ui';
 
@@ -180,6 +181,9 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
           <p className="text-xs text-slate-500 mt-2">«В цену» подставляет значение в «Цена и параметры» — в Ozon уйдёт по «Обновить». Прогноз заказов: эластичность {fmt(e, 2)} {d.plan.elasticity != null ? '(по истории цен товара за 90 дней)' : '(по умолчанию из настроек — цена товара почти не менялась)'}. Затраты на 1 шт — по начислениям за 28 дней.</p>
         </Panel>
       </div>
+
+      {/* Калькулятор на 1 шт: два из трёх — цена, ДРР, маржа */}
+      <UnitCalc key={sku} um={um} t={t} mc={mc} price0={sell} drr0={d.plan.drr ?? adsPlan} target0={target} onPrice={(p) => setF({ ...f, price: String(p) })} />
 
       {/* Условия */}
       <div className="grid lg:grid-cols-[1.4fr_1fr_1fr] gap-4 items-start">
