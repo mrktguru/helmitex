@@ -8,6 +8,7 @@ import SkuTable from './SkuTable';
 import Card from './Card';
 import Settings from './Settings';
 import { Seg, addDays, btnS, todayMsk } from './ui';
+import { PremiumContext } from './premium';
 
 type Tab = 'sum' | 'sku' | 'card' | 'set';
 
@@ -24,9 +25,12 @@ export default function AnalyticsApp({ api, title = 'Аналитика' }: { ap
   const [status, setStatus] = useState<any>(null);
   const [products, setProducts] = useState<{ sku: string; name: string }[]>([]);
   useEffect(() => { api.status().then(setStatus).catch(() => {}); api.settings().then((s: any) => setProducts(s.products)).catch(() => {}); }, []);
+  // без Premium Plus часть воронки Ozon не отдаёт — эти показатели размываются (premium.tsx)
+  const premium = status?.premium !== false;
   const syncing = status && Object.values(status.sync as Record<string, any>).some((x) => x.running);
 
   return (
+    <PremiumContext.Provider value={premium}>
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
@@ -60,5 +64,6 @@ export default function AnalyticsApp({ api, title = 'Аналитика' }: { ap
       {tab === 'card' && (sku ?? products[0]?.sku) && <Card api={api} sku={(sku ?? products[0]?.sku)!} from={from} to={to} basis={basis} products={products} onBack={() => set({ tab: 'sku' })} onSelect={(s: string) => set({ sku: s })} />}
       {tab === 'set' && <Settings api={api} />}
     </div>
+    </PremiumContext.Provider>
   );
 }

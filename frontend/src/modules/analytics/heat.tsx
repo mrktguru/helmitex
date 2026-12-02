@@ -1,5 +1,7 @@
 import clsx from 'clsx';
 import { dayLabel, div, fmt, pc, rub } from './ui';
+import { PREMIUM_KEYS, PremiumPlate, fakeValue, usePremium } from './premium';
+const fakeNum = (k: string, i: number) => fakeValue(k, i) * (k.endsWith('Conv') || k === 'ctr' ? 0.1 : 40);
 
 // Строки — показатели, столбцы — периоды (свежие слева); значение и разница с прошлым периодом друг под другом
 export interface Metric { g: string; k: string; l: string; f: (v: number | null) => string; kind: 'n' | 'm' | 'r' | 'a' | 'x'; up: 1 | -1 | 0; bold?: boolean; hint?: string }
@@ -62,8 +64,10 @@ function bg(m: Metric, x: ReturnType<typeof delta>) {
 }
 
 export function HeatTable({ rows, metrics, gran, notes, maxHeight = '70vh' }: { rows: Row[]; metrics: Metric[]; gran: 'day' | 'week' | 'month'; notes?: (r: Row) => string[]; maxHeight?: string }) {
+  const premium = usePremium();
   if (!rows.length) return <p className="px-4 py-6 text-sm text-slate-500">Нет данных за период</p>;
   const cols = [...rows].reverse();
+  const locked = (k: string) => !premium && PREMIUM_KEYS.has(k);
   const lab = (r: Row) => {
     if (gran === 'day') return dayLabel(r.key);
     if (gran === 'week') { const d = dayLabel(r.key); return { a: d.a, b: r.days < 7 ? `${r.days} дн.` : 'неделя', we: false }; }
@@ -85,15 +89,25 @@ export function HeatTable({ rows, metrics, gran, notes, maxHeight = '70vh' }: { 
             </th>); })}
         </tr></thead>
         <tbody>
-          {metrics.map((m) => {
+          {metrics.map((m, mi) => {
             const head = m.g !== last; last = m.g;
+            const lock = locked(m.k);
+            // плашка — одна на подряд идущие закрытые строки
+            const plate = lock && (mi === 0 || !locked(metrics[mi - 1].k) || head);
             return [
               head && <tr key={'g' + m.g}><td className="sticky left-0 z-10 bg-white px-3 pt-3 pb-1 text-[11px] font-semibold text-brand-700">{m.g}</td><td colSpan={cols.length} /></tr>,
               <tr key={m.k} className="group">
-                <td className={clsx('sticky left-0 z-10 bg-white px-3 py-1.5 text-[13px] text-slate-700 border-b border-slate-100 group-hover:bg-slate-50 whitespace-nowrap', m.bold && 'font-semibold')} title={m.hint}>
-                  {m.l}{m.hint && <span className="text-slate-400 cursor-help"> ⓘ</span>}
+                <td className={clsx('sticky left-0 z-10 bg-white px-3 py-1.5 text-[13px] border-b border-slate-100 group-hover:bg-slate-50 whitespace-nowrap', lock ? 'text-slate-400' : 'text-slate-700', m.bold && 'font-semibold')} title={lock ? 'Ozon отдаёт этот показатель только с подпиской Premium Plus' : m.hint}>
+                  {m.l}{!lock && m.hint && <span className="text-slate-400 cursor-help"> ⓘ</span>}
                 </td>
-                {cols.map((r) => { const x = delta(m, r, rows[rows.indexOf(r) - 1]); const v = r[m.k]; return (
+                {lock ? (
+                  <td colSpan={cols.length} className="relative p-0 border-b border-white">
+                    <div className="flex blur-[4px] opacity-50 select-none pointer-events-none" aria-hidden="true">
+                      {cols.map((r, i) => <span key={r.key} className="px-2.5 py-1.5 min-w-[105px] text-right font-mono text-[12.5px] leading-[30px]">{fmt(Math.round(fakeNum(m.k, i)))}</span>)}
+                    </div>
+                    {plate && <div className="absolute inset-0 flex items-center"><PremiumPlate className="sticky left-[230px] ml-4" /></div>}
+                  </td>
+                ) : cols.map((r) => { const x = delta(m, r, rows[rows.indexOf(r) - 1]); const v = r[m.k]; return (
                   <td key={r.key} className="px-2.5 py-1.5 border-b border-white" style={bg(m, x)}>
                     <div className="flex flex-col items-end min-w-[84px] leading-tight">
                       <span className={clsx('font-mono tabular-nums text-[12.5px]', m.bold && 'font-semibold', m.bold && v < 0 && 'text-red-700')}>{m.f(v)}</span>

@@ -56,7 +56,7 @@ export function createConnectionRouter(onChanged: (shopChanged: boolean) => void
 
     if (shopChanged) await wipeShopData();
     await saveCreds({ clientId: d.clientId, apiKey, perfClientId, perfClientSecret, companyName, savedAt: new Date().toISOString(), savedBy: req.user?.login ?? null });
-    resetPerfToken(); resetFunnel(); resetProducts();
+    resetPerfToken(); await resetFunnel(); resetProducts();
     onChanged(shopChanged || !old?.clientId);
     res.json(publicCreds());
   });

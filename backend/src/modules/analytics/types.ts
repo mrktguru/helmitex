@@ -43,6 +43,9 @@ export interface AnalyticsHost {
   /** Журнал изменений: запись и чтение (необязательно) */
   log?(sku: string, kind: string, text: string, actor: Actor): Promise<void>;
   journal?(sku: string, from: string, to: string): Promise<{ at: string; text: string }[]>;
+  /** Есть ли у кабинета Premium Plus (показы, корзины, позиция). Нет метода — считается, что есть.
+   *  false — фронтенд размывает эти показатели под плашкой «Требуется Premium Plus» */
+  premium?(): boolean | Promise<boolean>;
   /** Кто сделал запрос (для журнала) */
   actor(req: unknown): Promise<Actor>;
 }

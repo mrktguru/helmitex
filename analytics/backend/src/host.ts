@@ -3,7 +3,7 @@
 import prisma from './prisma';
 import { perfConfigured } from './credentials';
 import { perfReport, seller, sellerGet } from './ozon';
-import { campaigns, ensureFunnelBg } from './funnel';
+import { campaigns, ensureFunnelBg, funnelState } from './funnel';
 import { createAnalytics, type AnalyticsHost, type FunnelDay, type ProductRef } from './module';
 
 const dt = (s: string) => new Date(s + 'T00:00:00Z');
@@ -79,6 +79,8 @@ const host: AnalyticsHost = {
     const rows = await prisma.anJournal.findMany({ where: { OR: [{ sku }, { sku: null }], at: { gte: dt(from), lte: new Date(dt(to).getTime() + 2 * 86_400_000) } }, orderBy: { at: 'desc' } });
     return rows.map((r) => ({ at: r.at.toISOString(), text: r.text }));
   },
+  // без Premium Plus Ozon молча не отдаёт показы и корзины (funnel.ts) — модуль размоет эти показатели
+  premium: () => !funnelState.limited,
   async actor(req) {
     return { email: (req as any).user?.email ?? null };
   },

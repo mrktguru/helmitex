@@ -8,7 +8,7 @@ import { AuthedRequest, authRouter, csrfGuard, requireAuth } from './auth';
 import { loadCreds, perfConfigured, publicCreds, sellerConfigured } from './credentials';
 import { createConnectionRouter } from './connection';
 import { analytics } from './host';
-import { ensureFunnel, funnelState, todayMsk } from './funnel';
+import { ensureFunnel, funnelState, loadFunnelState, todayMsk } from './funnel';
 
 const addDays = (s: string, k: number) => new Date(Date.parse(s + 'T00:00:00Z') + k * 86_400_000).toISOString().slice(0, 10);
 
@@ -52,7 +52,7 @@ app.use((err: Error, _req: express.Request, res: express.Response, _next: expres
   res.status(500).json({ error: err.message || 'Ошибка сервера' });
 });
 
-loadCreds().then(() => {
+Promise.all([loadCreds(), loadFunnelState()]).then(() => {
   app.listen(env.port, () => {
     console.log(`[analytics] ${env.version}, API на :${env.port}, Ozon: ${sellerConfigured() ? 'подключён' : 'нет ключей'}, Performance: ${perfConfigured() ? 'да' : 'нет'}`);
     // Вместо analytics.start(): загрузка и модуля, и воронки — только когда Ozon подключён

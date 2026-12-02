@@ -30,7 +30,7 @@ const scheme = (q: any): Scheme => (q.scheme === 'FBO' || q.scheme === 'FBS' ? q
 export function createRouter(host: AnalyticsHost, store: Store, sync: Sync, catalog: Catalog, svc: Service) {
   const r = Router();
 
-  r.get('/status', h(async (_req, res) => { res.json({ sync: sync.status(), perf: !!host.perfReport, today: todayMsk() }); }));
+  r.get('/status', h(async (_req, res) => { res.json({ sync: sync.status(), perf: !!host.perfReport, premium: host.premium ? await host.premium() : true, today: todayMsk() }); }));
 
   r.get('/summary', h(async (req, res) => {
     const p = period(req.query);

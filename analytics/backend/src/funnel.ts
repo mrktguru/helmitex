@@ -52,6 +52,16 @@ const FULL = ['hits_view', 'hits_view_search', 'hits_view_pdp', 'hits_tocart', '
 const BASIC = ['ordered_units', 'revenue'];
 export const funnelState = { limited: false as boolean, error: null as string | null };
 
+// «Нет Premium Plus» помним между перезапусками — иначе до первой загрузки плашки на экранах пропадают
+export async function loadFunnelState() {
+  const r = await prisma.anState.findUnique({ where: { key: 'funnelLimited' } });
+  funnelState.limited = r?.value === true;
+}
+async function setLimited(v: boolean) {
+  funnelState.limited = v;
+  await prisma.anState.upsert({ where: { key: 'funnelLimited' }, create: { key: 'funnelLimited', value: v }, update: { value: v } });
+}
+
 async function analyticsData(body: Record<string, unknown>): Promise<any> {
   for (let i = 0; ; i++) {
     try { return await seller('/v1/analytics/data', body); } catch (e) {
@@ -78,14 +88,14 @@ async function syncSeller(dates: string[]) {
         metrics = BASIC;
         r = await ask();
         console.warn('[funnel] показы и корзины недоступны (нет Premium Plus?) —', (e as Error).message);
-        funnelState.limited = true;
+        await setLimited(true);
       }
       let data = r.result?.data ?? [];
       // Без Premium Plus Ozon не отказывает, а молча убирает недоступные метрики из ответа: на 7 запрошенных приходят 2.
       // Тогда раскладывать по порядку нельзя — переспрашиваем только заказы и выручку.
       if (!funnelState.limited && data.some((x: any) => (x.metrics?.length ?? 0) !== metrics.length)) {
         console.warn(`[funnel] Ozon вернул ${data[0]?.metrics?.length} метрик из ${metrics.length} — нет Premium Plus, загружаю только заказы и выручку`);
-        funnelState.limited = true;
+        await setLimited(true);
         metrics = BASIC;
         data = (await ask()).result?.data ?? [];
       }
@@ -114,7 +124,7 @@ async function syncSeller(dates: string[]) {
 export interface Campaign { id: string; title: string; state: string; updatedAt: string | null }
 let meta: { at: number; list: Campaign[] } | null = null;
 /** Сменился магазин — забыть кэш кампаний и режим «без Premium» */
-export function resetFunnel() { meta = null; funnelState.limited = false; funnelState.error = null; }
+export async function resetFunnel() { meta = null; funnelState.error = null; await setLimited(false); }
 export async function campaigns(): Promise<Campaign[]> {
   if (!perfConfigured()) return [];
   if (meta && Date.now() - meta.at < 10 * 60_000) return meta.list;

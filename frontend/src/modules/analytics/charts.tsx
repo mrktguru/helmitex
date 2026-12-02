@@ -1,5 +1,6 @@
 import { ReactNode, useRef, useState } from 'react';
 import { C, dayLabel, dm, fmt, pc, rub } from './ui';
+import { Locked, fakeValue, usePremium } from './premium';
 
 // Панели с общей осью дат (вчера слева) и общей подсказкой дня
 export interface Panel {
@@ -8,6 +9,8 @@ export interface Panel {
   lines?: { v: (r: any) => number | null; c: string; dash?: string; w?: number }[];
   right?: { v: (r: any) => number | null; c: string; op?: number; f: (v: number) => string };
   zero?: boolean; f?: (v: number) => string;
+  /** данные только с Premium Plus — без подписки панель размыта под плашкой */
+  premium?: boolean;
 }
 function PanelSvg({ p, s }: { p: Panel; s: any[] }) {
   const W = 1000, H = p.h, n = s.length, bw = W / Math.max(1, n), pad = 4;
@@ -51,13 +54,17 @@ function PanelSvg({ p, s }: { p: Panel; s: any[] }) {
 
 export function MultiPanel({ series, panels, tip }: { series: any[]; panels: Panel[]; tip: (r: any) => ReactNode }) {
   const s = [...series].reverse(); // вчера слева
+  const premium = usePremium();
   const box = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<{ i: number; x: number; y: number } | null>(null);
   const w = box.current?.clientWidth ?? 1000;
   return (
     <div ref={box} className="relative" onMouseLeave={() => setHover(null)}
       onMouseMove={(e) => { const rc = box.current!.getBoundingClientRect(); const i = Math.max(0, Math.min(s.length - 1, Math.floor((e.clientX - rc.left) / rc.width * s.length))); setHover({ i, x: (i + 0.5) / s.length * rc.width, y: e.clientY - rc.top }); }}>
-      {panels.map((p) => <PanelSvg key={p.t} p={p} s={s} />)}
+      {panels.map((p) => (p.premium && !premium
+        // настоящих данных нет — рисуем правдоподобную кривую и размываем
+        ? <Locked key={p.t}><PanelSvg p={{ ...p, stack: undefined, right: undefined, lines: [{ v: (r: any) => fakeValue(p.t + r.key), c: p.lines?.[0]?.c ?? (typeof p.stack?.[0]?.c === 'string' ? p.stack[0].c as string : C.fg) }] }} s={s} /></Locked>
+        : <PanelSvg key={p.t} p={p} s={s} />))}
       <div className="relative h-[18px] text-[10.5px] text-slate-400 font-mono">
         {s.map((r, i) => (i % Math.max(1, Math.ceil(s.length / 10)) === 0 ? <span key={r.key} className="absolute -translate-x-1/2 top-1 whitespace-nowrap" style={{ left: `${(i + 0.5) / s.length * 100}%` }}>{dm(r.key)}</span> : null))}
       </div>
@@ -77,11 +84,12 @@ export const Legend = ({ items }: { items: [string, string][] }) => (
 // Подсказка дня: заказы, реклама, цена, прибыль по шагам
 export function DayTip({ r, basis, target }: { r: any; basis: 'orders' | 'accr'; target: number }) {
   const L = dayLabel(r.key);
+  const premium = usePremium();
   const row = (l: string, v: string, c = '') => <><span className="text-slate-500">{l}</span><span className={`font-mono tabular-nums text-right ${c}`}>{v}</span></>;
   return (
     <div>
       <div className="px-3.5 pt-2.5 pb-1.5 font-semibold">{L.a}, {L.b}</div>
-      <div className="px-3.5 pb-2 grid grid-cols-[1fr_auto] gap-y-0.5">{row('Заказы', `${fmt(r.orders)} · рекл. ${fmt(r.adOrders)} / орг. ${fmt(r.org)}`)}{row('Корзины', `${fmt(r.carts)} · рекл. ${fmt(r.adCarts)}`)}{row('Показы', fmt(r.views))}</div>
+      <div className="px-3.5 pb-2 grid grid-cols-[1fr_auto] gap-y-0.5">{row('Заказы', `${fmt(r.orders)} · рекл. ${fmt(r.adOrders)} / орг. ${fmt(r.org)}`)}{row('Корзины', premium ? `${fmt(r.carts)} · рекл. ${fmt(r.adCarts)}` : `рекл. ${fmt(r.adCarts)} · всего — Premium Plus`)}{row('Показы', premium ? fmt(r.views) : 'Premium Plus', premium ? '' : 'text-amber-700')}</div>
       <div className="px-3.5 py-2 border-t border-slate-100 grid grid-cols-[1fr_auto] gap-y-0.5">{row('Реклама', rub(r.ads))}{row('ДРР', pc(r.drr))}{r.cpc != null && row('Цена клика', rub(r.cpc, 1))}</div>
       <div className="px-3.5 py-2 border-t border-slate-100 grid grid-cols-[1fr_auto] gap-y-0.5">
         {r.price != null && row('Цена продажи', rub(r.price))}{r.site != null && row('На сайте', `${rub(r.site)} · −${pc(r.price ? 1 - r.site / r.price : null, 0)}`)}
