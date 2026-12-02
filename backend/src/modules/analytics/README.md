@@ -29,6 +29,8 @@
 | Воронка (показы, корзины, заказы) и реклама за клики по SKU и дню | Seller `/v1/analytics/data` + Performance statistics | **хозяин** (`host.funnel`) |
 | Кластеры, остатки FBO, отгрузки | — | хозяин, необязательно (`host.charts`) |
 
+Названия и коды типов начислений (`type_id`) модуль берёт из справочника Ozon `POST /v1/finance/accrual/types` ({} → `accrual_types[{id, name, description}]`; в документации метода нет). По коду назначается категория: `Acquiring` → эквайринг, `PremiumSubscription`/`AnalyticsPlus` → подписка (делится на 30 дней), `PayPerClick`/`Promotion` → реклама (уже учтена по SKU), остальное — сборы по товару или расходы магазина. Ручные правки в настройках главнее.
+
 С 01.12.2026 Ozon не включает компенсацию скидки (`bonus`) в `sale_amount`. Модуль хранит её отдельно (`bonusExtra`) и считает комиссию так: `цена продавца − sale − bonusExtra − commission`. Поле `seller_price` приходит за одну штуку, `sale_amount` и `sale_price` — за всю строку.
 
 ## Как подключить в другом проекте

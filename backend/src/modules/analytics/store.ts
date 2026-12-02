@@ -7,20 +7,29 @@ export interface FeeType { label: string; cat: FeeCat }
 export interface SkuPlan { adsPlan?: number; target?: number }
 export interface Defaults { adsPlan: number; elasticity: number; window: number }
 
-// Типы начислений Ozon не расшифрованы в API — категории по наблюдениям, меняются в настройках
-export const DEFAULT_FEE_TYPES: Record<string, FeeType> = {
-  'item:74': { label: 'Эквайринг (тип 74)', cat: 'acq' },
-  'shop:127': { label: 'Premium Plus (тип 127)', cat: 'subscription' },
-  'shop:52': { label: 'Подписка (тип 52)', cat: 'subscription' },
-  'shop:41': { label: 'Реклама: оплата за клики', cat: 'ads' },
-  'shop:54': { label: 'Реклама: оплата за заказ', cat: 'ads' },
+// Названия типов начислений — из справочника Ozon POST /v1/finance/accrual/types (id, name, description).
+// Категория по коду типа; ручные правки в настройках (feeTypes) главнее.
+const CAT_BY_CODE: Record<string, FeeCat> = {
+  Acquiring: 'acq',
+  PremiumSubscription: 'subscription', AnalyticsPlus: 'subscription',
+  PayPerClick: 'ads', Promotion: 'ads', // реклама по SKU уже взята из Performance API
 };
+export const DEFAULT_FEE_TYPES: Record<string, FeeType> = {};
 export const DEFAULT_DEFAULTS: Defaults = { adsPlan: 0.15, elasticity: -1.5, window: 14 };
 
 export interface Settings { tax: TaxPeriod[]; margin: MarginCfg; feeTypes: Record<string, FeeType>; skus: Record<string, SkuPlan>; defaults: Defaults }
 
 export function createStore(host: AnalyticsHost) {
   const db = host.prisma;
+  // справочник типов начислений Ozon — раз в сутки
+  let dict: { at: number; byId: Map<string, { code: string; name: string }> } | null = null;
+  async function loadDict() {
+    if (dict && Date.now() - dict.at < 86_400_000) return;
+    try {
+      const r = await host.seller<any>('/v1/finance/accrual/types', {});
+      dict = { at: Date.now(), byId: new Map((r.accrual_types ?? []).map((t: any) => [String(t.id), { code: String(t.name), name: String(t.description || t.name) }])) };
+    } catch (e) { console.warn('[analytics] accrual types', (e as Error).message); if (!dict) dict = { at: Date.now() - 86_000_000, byId: new Map() }; }
+  }
   async function get<T>(key: string, fallback: T): Promise<T> {
     const r = await db.ueSetting.findUnique({ where: { key } });
     return r ? (r.value as T) : fallback;
@@ -29,12 +38,21 @@ export function createStore(host: AnalyticsHost) {
     await db.ueSetting.upsert({ where: { key }, create: { key, value: value as any }, update: { value: value as any } });
   }
   async function settings(): Promise<Settings> {
+    await loadDict();
     const [tax, margin, feeTypes, skus, defaults] = await Promise.all([
       get('tax', DEFAULT_TAX), get('margin', DEFAULT_MARGIN), get('feeTypes', {} as Record<string, FeeType>), get('skus', {} as Record<string, SkuPlan>), get('defaults', DEFAULT_DEFAULTS),
     ]);
     return { tax: tax.length ? tax : DEFAULT_TAX, margin: { ...DEFAULT_MARGIN, ...margin }, feeTypes: { ...DEFAULT_FEE_TYPES, ...feeTypes }, skus, defaults: { ...DEFAULT_DEFAULTS, ...defaults } };
   }
-  const feeType = (s: Settings, key: string): FeeType => s.feeTypes[key] ?? { label: `${key.startsWith('shop') ? 'Расход магазина' : 'Сбор по товару'} (тип ${key.split(':')[1]})`, cat: key.startsWith('shop') ? 'shop' : 'fees' };
+  const feeType = (s: Settings, key: string): FeeType & { code?: string } => {
+    const id = key.split(':')[1]; const d = dict?.byId.get(id);
+    const auto: FeeType = {
+      label: d ? `${d.name} (тип ${id})` : `${key.startsWith('shop') ? 'Расход магазина' : 'Сбор по товару'} (тип ${id})`,
+      cat: (d && CAT_BY_CODE[d.code]) ?? (key.startsWith('shop') ? 'shop' : 'fees'),
+    };
+    const own = s.feeTypes[key];
+    return { ...auto, ...(own ?? {}), code: d?.code };
+  };
 
   // Себестоимость: все записи, по дате — действовавшая на дату
   async function costs() {

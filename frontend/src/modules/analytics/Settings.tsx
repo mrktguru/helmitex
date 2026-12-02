@@ -30,7 +30,7 @@ export default function Settings({ api }: { api: AnalyticsApi }) {
           <MarginForm m={s.margin} defaults={s.defaults} save={save} />
         </Panel>
       </div>
-      <Panel title="Типы начислений Ozon" right={<span className="text-xs text-slate-500">за 60 дней · Ozon не публикует названия типов — назначьте категорию</span>}>
+      <Panel title="Типы начислений Ozon" right={<span className="text-xs text-slate-500">за 60 дней · названия — из справочника Ozon, категорию можно поменять</span>}>
         <FeeTypes list={d.feeTypes} current={s.feeTypes} save={save} />
       </Panel>
       <Panel title="Данные">
@@ -130,12 +130,12 @@ function FeeTypes({ list, current, save }: { list: any[]; current: Record<string
       <table className="w-full text-sm"><thead><tr className="text-xs text-slate-500"><th className="text-left font-medium py-1">Тип</th><th className="text-left font-medium">Название</th><th className="text-left font-medium">Категория</th><th className="text-right font-medium">Сумма за 60 дн.</th></tr></thead>
         <tbody>{list.map((x) => (
           <tr key={x.key} className="border-t border-slate-100">
-            <td className="py-1.5 font-mono text-xs text-slate-500 whitespace-nowrap">{x.key.startsWith('item') ? 'по товару' : 'магазин'} · {x.key.split(':')[1]}</td>
+            <td className="py-1.5 font-mono text-xs text-slate-500 whitespace-nowrap" title={x.code}>{x.key.startsWith('item') ? 'по товару' : 'магазин'} · {x.key.split(':')[1]}</td>
             <td><input className="w-full max-w-[280px] h-8 border border-slate-300 rounded-md px-2 text-sm" value={v[x.key]?.label ?? ''} onChange={(e) => setV({ ...v, [x.key]: { ...v[x.key], label: e.target.value } })} /></td>
             <td><select className="h-8 border border-slate-300 rounded-md px-1.5 text-sm bg-white" value={v[x.key]?.cat} onChange={(e) => setV({ ...v, [x.key]: { ...v[x.key], cat: e.target.value } })}>{CATS.map(([c, l]) => <option key={c} value={c}>{l}</option>)}</select></td>
             <td className="text-right font-mono">{rub(x.amount)}</td>
           </tr>))}</tbody></table>
-      <div className="flex justify-end mt-3"><button className={btnP} onClick={() => save({ feeTypes: { ...current, ...v } })}>Сохранить</button></div>
+      <div className="flex justify-end mt-3"><button className={btnP} onClick={() => { const changed = Object.fromEntries(Object.entries(v).filter(([k, x]) => { const o = list.find((y) => y.key === k); return !o || o.label !== x.label || o.cat !== x.cat; })); save({ feeTypes: { ...current, ...changed } }); }}>Сохранить</button></div>
       <p className="text-[11px] text-slate-500 mt-1">{fmt(list.length)} типов. Подписки (Premium Plus и др.) делятся на 30 дней от даты списания; реклама по SKU берётся из Performance API, поэтому строки «Реклама» не учитываются второй раз.</p>
     </div>
   );
