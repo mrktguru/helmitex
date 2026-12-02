@@ -118,16 +118,18 @@ export function createCatalog(host: AnalyticsHost) {
   async function updatePrice(sku: string, d: { price?: number; oldPrice?: number; minPrice?: number; netPrice?: number; vat?: number; autoAction?: boolean; autoAdd?: boolean }, actor: Actor) {
     const p = await product(sku);
     if (!p.offerId) throw new AnalyticsError('У товара нет артикула Ozon');
-    const before = await priceOf(sku);
+    const before = await priceOf(sku, true); // свежая цена из Ozon
     const item: Record<string, string> = { offer_id: p.offerId, currency_code: 'RUB' };
-    if (d.price != null) item.price = String(d.price);
+    // Ozon проверяет ограничение и зачёркнутую относительно цены В ЗАПРОСЕ: без price сравнивает с нулём и отказывает
+    const price = d.price ?? before?.price;
+    if (price) item.price = String(price);
     if (d.oldPrice != null) item.old_price = String(d.oldPrice);
     if (d.minPrice != null) item.min_price = String(d.minPrice);
     if (d.netPrice != null) item.net_price = String(d.netPrice);
     if (d.vat != null) item.vat = String(d.vat);
     if (d.autoAction != null) item.auto_action_enabled = d.autoAction ? 'ENABLED' : 'DISABLED';
     if (d.autoAdd != null) item.auto_add_to_ozon_actions_list_enabled = d.autoAdd ? 'ENABLED' : 'DISABLED';
-    if (Object.keys(item).length <= 2) return;
+    if (Object.keys(item).length <= 3 && d.price == null) return; // кроме offer_id, валюты и текущей цены — ничего
     const r = await host.seller<any>('/v1/product/import/prices', { prices: [item] });
     const res = r.result?.[0];
     if (!res?.updated) throw new AnalyticsError(`Ozon не принял изменения: ${(res?.errors ?? []).map((e: any) => e.message).join('; ') || 'без причины'}`);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import type { AnalyticsApi, Scheme } from './api';
 import { Seg, fmt, neg, parse, pc, rub, todayMsk, ProductImg } from './ui';
@@ -8,11 +8,13 @@ function Editable({ value, suffix = '', onSave, label }: { value: number | null;
   const [edit, setEdit] = useState(false);
   const [v, setV] = useState('');
   const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
   if (!edit) return (
     <button type="button" aria-label={`Изменить: ${label}`} onClick={(e) => { e.stopPropagation(); setV(value != null ? String(value) : ''); setEdit(true); }}
       className="font-mono tabular-nums border-b border-dashed border-brand-300 hover:bg-brand-50 rounded-sm px-0.5">{value != null ? fmt(value, 2) : '—'}{suffix}</button>
   );
-  const save = async () => { const n = parse(v); if (n == null) { setEdit(false); return; } setBusy(true); try { await onSave(n); setEdit(false); } catch (e: any) { alert(e.message); } setBusy(false); };
+  // Enter и потеря фокуса — одно сохранение; не меняли значение — ничего не отправляем
+  const save = async () => { if (saving.current) return; const n = parse(v); if (n == null || n === value) { setEdit(false); return; } saving.current = true; setBusy(true); try { await onSave(n); setEdit(false); } catch (e: any) { alert(e.message); } saving.current = false; setBusy(false); };
   return <input autoFocus disabled={busy} value={v} onChange={(e) => setV(e.target.value)} onClick={(e) => e.stopPropagation()} onBlur={save}
     onKeyDown={(e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') setEdit(false); }} aria-label={label}
     className="w-20 h-7 text-right border border-brand-400 rounded px-1.5 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-brand-300" />;

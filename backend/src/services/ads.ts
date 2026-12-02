@@ -768,7 +768,9 @@ export async function setPrice(sku: string, p: { price?: number | null; oldPrice
   if (!ref?.offerId) throw new StockError('У товара нет артикула Ozon');
   const before = (await prices([ref.offerId])).get(ref.offerId);
   const item: Record<string, string> = { offer_id: ref.offerId, currency_code: 'RUB' };
-  if (p.price != null) item.price = String(p.price);
+  // Ozon сравнивает минимальную/зачёркнутую с ценой из запроса — без price отказывает «MinPrice must be less or equals than Price»
+  const cur = p.price ?? (await prices([ref.offerId], true, true).catch(() => null))?.get(ref.offerId)?.price ?? before?.price;
+  if (cur) item.price = String(cur);
   if (p.oldPrice != null) item.old_price = String(p.oldPrice);
   if (p.minPrice != null) item.min_price = String(p.minPrice);
   const r = await ozon('/v1/product/import/prices', { prices: [item] });
