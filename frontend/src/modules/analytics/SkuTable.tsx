@@ -24,17 +24,17 @@ const ORG = '#EB6834', ORG_INK = '#B4461C', AD = '#0A9A8E', AD_INK = '#0A6F67';
 // Прибыль на 1 шт: крупно — смешанная (факт или план), под ней органическая и рекламная продажа, ниже — доля органики в заказах
 function ProfitPair({ r, profit, adm }: { r: any; profit: number | null; adm: 'fact' | 'plan' }) {
   const u = r.unit; const share = r.orgShare as number | null;
-  const tipMix = adm === 'fact' ? `Смешанная: реклама ${pc(r.drr, 0)} делится на все продажи. По плану ДРР — ${rub(u.profitPlan)}` : `По плану ДРР ${pc(r.adsPlan, 0)}. Факт — ${rub(u.profitFact)}`;
+  const tipMix = adm === 'fact' ? `Смешанная: вся реклама (ДРР ${pc(r.drr, 0)}) делится на все продажи${u.cpoPerUnit ? `, в т. ч. оплата за заказ ${rub(u.cpoPerUnit)} на шт — она не входит ни в органическую, ни в рекламную продажу` : ''}. По плану ДРР — ${rub(u.profitPlan)}` : `По плану ДРР ${pc(r.adsPlan, 0)}. Факт — ${rub(u.profitFact)}`;
   return (
     <div className="flex flex-col items-end gap-1 min-w-[170px]">
       <span className={clsx('font-mono tabular-nums font-semibold text-[14px]', neg(profit))} title={tipMix}>{rub(profit)}</span>
       <span className="flex items-center gap-2 font-mono text-[11.5px]">
         <span className="flex items-center gap-1" style={{ color: ORG_INK }} title={`Органическая продажа — без рекламы: ${rub(u.profitOrg)} с каждой штуки`}><i className="w-[7px] h-[7px] rounded-full inline-block" style={{ background: ORG }} />{rub(u.profitOrg)}</span>
         {u.profitAd != null
-          ? <span className={clsx('flex items-center gap-1', u.profitAd < 0 && 'text-red-700')} style={u.profitAd >= 0 ? { color: AD_INK } : undefined} title={`Рекламная продажа — реклама на рекламный заказ ${rub(u.adPerOrder)} (весь расход ÷ заказы, засчитанные рекламе): ${rub(u.profitAd)} с каждой штуки`}><i className="w-[7px] h-[7px] rounded-full inline-block" style={{ background: AD }} />{rub(u.profitAd)}</span>
+          ? <span className={clsx('flex items-center gap-1', u.profitAd < 0 && 'text-red-700')} style={u.profitAd >= 0 ? { color: AD_INK } : undefined} title={`Рекламная продажа — расход кампаний за клики ÷ их заказы = ${rub(u.adPerOrder)} на заказ: ${rub(u.profitAd)} с каждой штуки`}><i className="w-[7px] h-[7px] rounded-full inline-block" style={{ background: AD }} />{rub(u.profitAd)}</span>
           : <span className="text-slate-400" title="Рекламных заказов за окно не было">● —</span>}
       </span>
-      {share != null && <span className="flex h-1 w-[150px] rounded-full overflow-hidden bg-slate-100" title={`Органика ${pc(share, 0)} заказов · реклама ${pc(1 - share, 0)} (засчитанные кампаниям за клики и по оплате за заказ)`}>
+      {share != null && <span className="flex h-1 w-[150px] rounded-full overflow-hidden bg-slate-100" title={`Органика ${pc(share, 0)} заказов · реклама ${pc(1 - share, 0)} (засчитанные кампаниям за клики; заказы «оплаты за заказ» не учитываются — у неё атрибуция 30 дней и после отключения)`}>
         <span style={{ width: `${share * 100}%`, background: ORG }} /><span style={{ width: `${(1 - share) * 100}%`, background: AD }} /></span>}
     </div>
   );
@@ -135,7 +135,7 @@ export default function SkuTable({ api, scheme, onOpen }: { api: AnalyticsApi; s
         </div>
       )}
       <p className="text-xs text-slate-500 leading-5 max-w-5xl">
-        <b>Цена продажи</b> — ваша цена после акций продавца, от неё считаются комиссия, налог и ДРР. <b>На сайте</b> — сколько в среднем заплатил покупатель (из начислений), разница — скидка Ozon. Затраты Ozon на 1 шт — по начислениям за окно; с 01.12 комиссия считается вместе с компенсацией скидки Ozon. <b>Мин. цена</b> и <b>Макс. ДРР</b> — для целевой маржи с <b>плановой</b> рекламой. В «Прибыли» под главным числом: <b style={{ color: ORG_INK }}>органическая продажа</b> (без рекламы) и <b style={{ color: AD_INK }}>рекламная</b> (весь расход ÷ заказы, засчитанные рекламе: за клики и по оплате за заказ), полоска — доля органики в заказах. Реклама поднимает и органику, поэтому «рекламная продажа» — худший случай.
+        <b>Цена продажи</b> — ваша цена после акций продавца, от неё считаются комиссия, налог и ДРР. <b>На сайте</b> — сколько в среднем заплатил покупатель (из начислений), разница — скидка Ozon. Затраты Ozon на 1 шт — по начислениям за окно; с 01.12 комиссия считается вместе с компенсацией скидки Ozon. <b>Мин. цена</b> и <b>Макс. ДРР</b> — для целевой маржи с <b>плановой</b> рекламой. В «Прибыли» под главным числом: <b style={{ color: ORG_INK }}>органическая продажа</b> (без рекламы) и <b style={{ color: AD_INK }}>рекламная</b> (расход кампаний за клики ÷ их заказы), полоска — доля органики в заказах. «Оплата за заказ» пока входит только в смешанную: её заказы не считаем рекламными из-за атрибуции 30 дней и после отключения. Реклама поднимает и органику, поэтому «рекламная продажа» — худший случай.
       </p>
     </div>
   );
