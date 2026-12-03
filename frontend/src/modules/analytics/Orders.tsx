@@ -99,6 +99,10 @@ export default function Orders({ api, from, to, scheme, onPeriod, onScheme }: { 
   const shop: any[] = data?.shop ?? [];
   const shopSum = shop.reduce((a, x) => a + x.amount, 0);
   const filtered = !!(q || sku || src !== 'all' || out !== 'all' || why.size);
+  // итог магазина — всегда по всем заказам периода: расходы вне заказов не делятся по фильтрам
+  const part = filtered || scheme !== 'all';
+  const full = useMemo(() => all.reduce((a, r) => a + r.profit, 0), [data]);
+  const anyWait = useMemo(() => all.some((r) => r.est), [data]);
   const reset = () => { setQ(''); setSku(''); setSrc('all'); setOut('all'); setWhy(new Set()); };
 
   // ↑ ↓ — соседний заказ, Esc — закрыть панель
@@ -185,10 +189,11 @@ export default function Orders({ api, from, to, scheme, onPeriod, onScheme }: { 
           </div>
           <div className="shrink-0 text-right text-[13px] text-slate-600 sm:border-l border-slate-200 sm:pl-6 space-y-1">
             <div>прибыль заказов <b className={clsx('font-mono text-[18px]', t.profit < 0 ? 'text-red-700' : 'text-slate-900')}>{t.wait ? '≈ ' : ''}{sgn(t.profit)}</b>{t.mc > 0 && <span title="прибыль заказов с себестоимостью ÷ их себестоимость"> · маржа <b className="font-mono text-slate-900">{pc(t.mp / t.mc, 0)}</b></span>}</div>
-            <div><span className="relative">вне заказов <button className="font-mono text-brand-700 underline decoration-brand-700/30 underline-offset-2 hover:decoration-brand-700" onClick={() => setShopOpen((v) => !v)} aria-expanded={shopOpen}>{rub(shopSum)}</button>
+            {/* расходы вне заказов к заказам не относятся: с фильтрами (и схемой) итог магазина — по всем заказам периода, отдельно */}
+            {part && <div className="text-[12.5px] text-slate-400">с фильтрами — только отобранные заказы</div>}
+            <div className={clsx(part && 'text-[12.5px] text-slate-500')}>{part && 'весь магазин за период: '}<span className="relative">вне заказов <button className="font-mono text-brand-700 underline decoration-brand-700/30 underline-offset-2 hover:decoration-brand-700" onClick={() => setShopOpen((v) => !v)} aria-expanded={shopOpen}>{rub(shopSum)}</button>
               {shopOpen && <ShopPop shop={shop} sum={shopSum} onClose={() => setShopOpen(false)} />}</span>
-              {' · '}итог магазина <b className={clsx('font-mono', t.profit + shopSum < 0 ? 'text-red-700' : 'text-slate-900')}>{t.wait ? '≈ ' : ''}{sgn(t.profit + shopSum)}</b></div>
-            {filtered && <div className="text-slate-400 text-[12px]">расходы вне заказов — за весь период</div>}
+              {' · '}итог магазина <b className={clsx('font-mono', full + shopSum < 0 ? 'text-red-700' : 'text-slate-900')}>{anyWait ? '≈ ' : ''}{sgn(full + shopSum)}</b></div>
           </div>
         </div>
 
