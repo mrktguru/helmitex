@@ -220,10 +220,21 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
   };
 
   // ───────── Сводка магазина ─────────
-  async function summary(q: { from: string; to: string; gran: 'day' | 'week' | 'month'; basis: Basis; scheme: Scheme; month: string }) {
+  async function summary(q: { from: string; to: string; gran: 'day' | 'week' | 'month'; basis: Basis; scheme: Scheme; month?: string }) {
     const today = todayMsk();
-    const m0 = q.month + '-01', mEnd = [addDays(m0, dim(m0) - 1), today].sort()[0];
-    const pm0 = ymd(new Date(Date.UTC(+q.month.slice(0, 4), +q.month.slice(5, 7) - 2, 1))), pmEnd = addDays(m0, -1);
+    // итог — за календарный месяц (month) или за выбранный период; сравнение — с прошлым месяцем
+    // (если период — целый месяц или его начало) или с таким же числом дней до периода
+    let m0: string, mEnd: string, pm0: string, pmEnd: string;
+    const prevMonth0 = (d0: string) => ymd(new Date(Date.UTC(+d0.slice(0, 4), +d0.slice(5, 7) - 2, 1)));
+    if (q.month) {
+      m0 = q.month + '-01'; mEnd = [addDays(m0, dim(m0) - 1), today].sort()[0];
+      pm0 = prevMonth0(m0); pmEnd = addDays(m0, -1);
+    } else {
+      m0 = q.from; mEnd = [q.to, today].sort()[0];
+      const wholeMonth = m0.endsWith('-01') && mEnd.slice(0, 7) === m0.slice(0, 7) && (mEnd === addDays(m0, dim(m0) - 1) || mEnd >= addDays(today, -1));
+      pmEnd = addDays(m0, -1);
+      pm0 = wholeMonth ? prevMonth0(m0) : addDays(m0, -dateRange(m0, mEnd).length);
+    }
     const lo = [q.from, pm0].sort()[0], hi = [q.to, mEnd].sort().reverse()[0];
     const c = await context(lo, hi, q.scheme);
     const all = c.skus;
@@ -242,7 +253,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const schemes = q.scheme === 'all' ? { FBO: pack(one(m0, mEnd, q.basis, 'FBO')), FBS: pack(one(m0, mEnd, q.basis, 'FBS')) } : null;
     const days = dateRange(q.from, q.to);
     return {
-      month: { key: q.month, days: dateRange(m0, mEnd).length, cur: pack(cur), prev: pack(prev), schemes, breakdown, ozon },
+      month: { key: q.month ?? m0.slice(0, 7), from: m0, to: mEnd, prevFrom: pm0, prevTo: pmEnd, days: dateRange(m0, mEnd).length, cur: pack(cur), prev: pack(prev), schemes, breakdown, ozon },
       daily: bucketize(c, days, q.basis, 'day', all, true).map(pack),
       buckets: bucketize(c, days, q.basis, q.gran, all, true).map(pack),
       shopFees: shopFeeList(c, m0, mEnd),

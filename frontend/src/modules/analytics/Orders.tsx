@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import type { AnalyticsApi, Scheme } from './api';
-import { addDays, dm, fmt, pc, rub, todayMsk } from './ui';
+import { PeriodPicker, dm, fmt, pc, rub } from './ui';
 
 type Col = 'rev' | 'ret' | 'comm' | 'logi' | 'rlogi' | 'partner' | 'fine' | 'ads' | 'tax' | 'cost';
 const COLS: { k: Col; l: string; full: string; h: string; g: string }[] = [
@@ -46,8 +46,6 @@ type Src = 'all' | 'ad' | 'organic' | 'unknown';
 // все заказы рекламные (или ни одного) — источник тоже известен точно
 const srcOf = (r: any): Exclude<Src, 'all'> => (r.src.cpo || (r.src.all > 0 && r.src.ad >= r.src.all) ? 'ad' : r.src.ad === 0 ? 'organic' : 'unknown');
 
-const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
-const monthEnd = (m0: string) => addDays(new Date(Date.UTC(+m0.slice(0, 4), +m0.slice(5, 7), 1)).toISOString().slice(0, 10), -1);
 const HATCH = { backgroundImage: 'repeating-linear-gradient(135deg, rgba(23,138,130,.35) 0 3px, transparent 3px 6px)' };
 // части шкалы закрытия: исходы заказа
 const PARTS: { k: string; l: string; of: (r: any) => boolean; cls: string; style?: object }[] = [
@@ -128,9 +126,6 @@ export default function Orders({ api, from, to, scheme, onPeriod, onScheme }: { 
   const th = th0 + ' text-right';
   const groups: { g: string; n: number }[] = []; for (const c of COLS) { const g = groups[groups.length - 1]; if (g && g.g === c.g) g.n++; else groups.push({ g: c.g, n: 1 }); }
   const sep = (i: number) => i === 0 || COLS[i - 1].g !== COLS[i].g;
-  // быстрый выбор периода: вчера, 7 и 30 дней, текущий и прошлый месяц
-  const today = todayMsk(), yest = addDays(today, -1), m0 = today.slice(0, 8) + '01', pm0 = addDays(m0, -1).slice(0, 8) + '01';
-  const presets: [string, string, string][] = [['Вчера', yest, yest], ['7 дней', addDays(yest, -6), yest], ['30 дней', addDays(yest, -29), yest], [MONTHS[+m0.slice(5, 7) - 1], m0, today], [MONTHS[+pm0.slice(5, 7) - 1], pm0, monthEnd(pm0)]];
 
   return (
     <div className={clsx('transition-opacity', busy && 'opacity-60')}>
@@ -142,14 +137,7 @@ export default function Orders({ api, from, to, scheme, onPeriod, onScheme }: { 
               {([['all', 'FBO + FBS'], ['FBO', 'FBO'], ['FBS', 'FBS']] as [Scheme, string][]).map(([k, l]) => <button key={k} className={segB(scheme === k)} aria-pressed={scheme === k} onClick={() => onScheme(k)}>{l}</button>)}
             </div>
             <span className="w-px h-6 bg-slate-200 mx-1" aria-hidden="true" />
-            <div className="h-8 border border-slate-300 rounded-lg bg-white flex items-center gap-1 px-2 text-sm focus-within:ring-2 focus-within:ring-brand-500/40 focus-within:border-brand-500">
-              <input type="date" aria-label="С" value={from} max={to} onChange={(e) => e.target.value && onPeriod(e.target.value, to)} className="bg-transparent outline-none" />
-              <span className="text-slate-400">—</span>
-              <input type="date" aria-label="По" value={to} min={from} max={todayMsk()} onChange={(e) => e.target.value && onPeriod(from, e.target.value)} className="bg-transparent outline-none" />
-            </div>
-            <div className={seg} role="group" aria-label="Быстрый выбор периода">
-              {presets.map(([l, f, t2]) => <button key={l} className={segB(from === f && to === t2)} aria-pressed={from === f && to === t2} onClick={() => onPeriod(f, t2)}>{l}</button>)}
-            </div>
+            <PeriodPicker from={from} to={to} onChange={onPeriod} sm />
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <label className="relative"><span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"><Search /></span>

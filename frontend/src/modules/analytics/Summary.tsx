@@ -3,14 +3,12 @@ import clsx from 'clsx';
 import type { AnalyticsApi, Basis, Scheme } from './api';
 import { HeatTable, SHOP_METRICS, derive } from './heat';
 import { Legend, MultiPanel } from './charts';
-import { C, MONF, Panel, Seg, dm, fmt, kr, pc, rub } from './ui';
+import { C, Panel, PeriodPicker, Seg, dm, fmt, kr, pc, rub } from './ui';
 
 type Gran = 'day' | 'week' | 'month';
 
-export default function Summary({ api, from, to, basis, scheme }: { api: AnalyticsApi; from: string; to: string; basis: Basis; scheme: Scheme }) {
+export default function Summary({ api, from, to, basis, scheme, onPeriod, onScheme, onBasis }: { api: AnalyticsApi; from: string; to: string; basis: Basis; scheme: Scheme; onPeriod: (from: string, to: string) => void; onScheme: (s: Scheme) => void; onBasis: (b: Basis) => void }) {
   const [gran, setGran] = useState<Gran>('day');
-  // меньше недели в месяце — открываем прошлый
-  const [month, setMonth] = useState(() => (+to.slice(8, 10) <= 7 ? new Date(Date.UTC(+to.slice(0, 4), +to.slice(5, 7) - 2, 1)).toISOString().slice(0, 7) : to.slice(0, 7)));
   const [data, setData] = useState<any>(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -19,10 +17,9 @@ export default function Summary({ api, from, to, basis, scheme }: { api: Analyti
   const toggle = (k: string) => setOpen((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   useEffect(() => {
     let live = true; setBusy(true); setErr('');
-    api.summary({ from, to, gran, basis, scheme, month }).then((d) => live && setData(d)).catch((e) => live && setErr(e.message)).finally(() => live && setBusy(false));
+    api.summary({ from, to, gran, basis, scheme }).then((d) => live && setData(d)).catch((e) => live && setErr(e.message)).finally(() => live && setBusy(false));
     return () => { live = false; };
-  }, [from, to, gran, basis, scheme, month]);
-  const months = useMemo(() => { const out: [string, string][] = []; for (let i = 2; i >= 0; i--) { const d = new Date(Date.UTC(+to.slice(0, 4), +to.slice(5, 7) - 1 - i, 1)); const k = d.toISOString().slice(0, 7); out.push([k, MONF[d.getUTCMonth()]]); } return out; }, [to]);
+  }, [from, to, gran, basis, scheme]);
 
   if (!data) return <Panel><p className="text-sm text-slate-500">{err ? <span className="text-red-700">{err}</span> : 'Считаю… Первый раз модуль загружает начисления Ozon за 4 месяца — это может занять пару минут.'}</p></Panel>;
   const M = derive(data.month.cur), P = derive(data.month.prev);
@@ -64,7 +61,16 @@ export default function Summary({ api, from, to, basis, scheme }: { api: Analyti
   return (
     <div className={clsx('space-y-4 transition-opacity', busy && 'opacity-60')}>
       {err && <p className="text-sm text-red-700 bg-red-50 border border-red-100 rounded-xl px-4 py-3">{err}</p>}
-      <Panel title="Итог за месяц" right={<div className="flex items-center gap-3"><span className="text-xs text-slate-500">{MONF[+month.slice(5) - 1]}{data.month.days < 28 ? ` (${data.month.days} дн., к прошлому — по среднему в день)` : ' к прошлому месяцу'}</span><Seg value={month} options={months} onChange={setMonth} label="Месяц" /></div>}>
+      <Panel>
+        {/* схема, база и период — внутри итога; один период управляет итогом, графиком и таблицей */}
+        <div className="flex flex-wrap items-center gap-2 pb-3 mb-4 border-b border-slate-100">
+          <h2 className="font-semibold text-[17px] mr-2">Итог за период</h2>
+          <Seg value={scheme} options={[['all', 'FBO + FBS'], ['FBO', 'FBO'], ['FBS', 'FBS']]} onChange={onScheme} label="Схема" />
+          <span title="По заказам — сразу: заказы × выкуп. По начислениям — факт Ozon по дате начисления, приходит с задержкой."><Seg value={basis} options={[['orders', 'По заказам'], ['accr', 'По начислениям']]} onChange={onBasis} label="База" /></span>
+          <span className="w-px h-6 bg-slate-200 mx-1" aria-hidden="true" />
+          <PeriodPicker from={from} to={to} onChange={onPeriod} />
+          {data.month.prevFrom && <span className="ml-auto text-xs text-slate-500">к прошлому периоду: {dm(data.month.prevFrom)} — {dm(data.month.prevTo)}{M.days !== P.days ? ' · по среднему в день' : ''}</span>}
+        </div>
         <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
           {tiles.map(([l, k, v, up, h], i) => { const x = d(k, up); return (
             <div key={k} className={clsx('rounded-lg border p-3', i === 5 ? 'border-brand-300 bg-brand-50/40' : 'border-slate-200')}>

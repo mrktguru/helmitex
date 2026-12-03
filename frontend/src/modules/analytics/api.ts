@@ -11,7 +11,7 @@ export function createAnalyticsApi(request: Request, base = '/analytics') {
   const send = <T = any>(method: string, p: string, body?: unknown) => request<T>(base + p, { method, body: body === undefined ? undefined : JSON.stringify(body) });
   return {
     status: () => get('/status'),
-    summary: (q: { from: string; to: string; gran: string; basis: Basis; scheme: Scheme; month: string }) => get(`/summary?${qs(q)}`),
+    summary: (q: { from: string; to: string; gran: string; basis: Basis; scheme: Scheme; month?: string }) => get(`/summary?${qs(q)}`),
     skus: (q: { window?: number; from?: string; to?: string; scheme: Scheme }) => get(`/skus?${qs(q)}`),
     card: (sku: string, q: { from: string; to: string; basis: Basis }) => get(`/card/${sku}?${qs(q)}`),
     update: (sku: string, d: Record<string, unknown>) => send('POST', `/card/${sku}/update`, d),

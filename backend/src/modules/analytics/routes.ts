@@ -35,7 +35,8 @@ export function createRouter(host: AnalyticsHost, store: Store, sync: Sync, cata
   r.get('/summary', h(async (req, res) => {
     const p = period(req.query);
     const gran = req.query.gran === 'week' || req.query.gran === 'month' ? req.query.gran : 'day';
-    const month = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month) ? req.query.month : p.to.slice(0, 7);
+    // без month — итог за выбранный период (from–to)
+    const month = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month) ? req.query.month : undefined;
     res.json(await svc.summary({ ...p, gran, basis: basis(req.query), scheme: scheme(req.query), month }));
   }));
 

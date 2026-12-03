@@ -20,6 +20,27 @@ export const dm = (s: string) => `${s.slice(8, 10)}.${s.slice(5, 7)}`;
 // Цвета источников — как в «Аналитике рекламы» портала
 export const C = { ad: '#0A9A8E', org: '#EB6834', pos: '#15803D', neg: '#DC2626', fg: '#4d5356', fbo: '#2a78d6', fbs: '#e0a21b', stock: '#6250d6', sup: '#1baf7a' };
 
+// Период: «с — по» одним полем и быстрый выбор — вчера, 7 и 30 дней, текущий и прошлый месяц (Сводка, Заказы)
+const monthEnd = (m0: string) => addDays(iso(new Date(Date.UTC(+m0.slice(0, 4), +m0.slice(5, 7), 1))), -1);
+export function PeriodPicker({ from, to, onChange, sm }: { from: string; to: string; onChange: (from: string, to: string) => void; sm?: boolean }) {
+  const today = todayMsk(), yest = addDays(today, -1), m0 = today.slice(0, 8) + '01', pm0 = addDays(m0, -1).slice(0, 8) + '01';
+  const presets: [string, string, string][] = [['Вчера', yest, yest], ['7 дней', addDays(yest, -6), yest], ['30 дней', addDays(yest, -29), yest], [MONF[+m0.slice(5, 7) - 1], m0, today], [MONF[+pm0.slice(5, 7) - 1], pm0, monthEnd(pm0)]];
+  return (
+    <>
+      <div className={clsx('border border-slate-300 rounded-lg bg-white flex items-center gap-1 px-2 text-sm focus-within:ring-2 focus-within:ring-brand-500/40 focus-within:border-brand-500', sm ? 'h-8' : 'h-9')}>
+        <input type="date" aria-label="С" value={from} max={to} onChange={(e) => e.target.value && onChange(e.target.value, to)} className="bg-transparent outline-none" />
+        <span className="text-slate-400">—</span>
+        <input type="date" aria-label="По" value={to} min={from} max={today} onChange={(e) => e.target.value && onChange(from, e.target.value)} className="bg-transparent outline-none" />
+      </div>
+      <div className="inline-flex bg-slate-100 rounded-lg p-0.5 max-w-full overflow-x-auto" role="group" aria-label="Быстрый выбор периода">
+        {presets.map(([l, f, t]) => { const on = from === f && to === t; return (
+          <button key={l} type="button" aria-pressed={on} onClick={() => onChange(f, t)}
+            className={clsx('rounded-md whitespace-nowrap transition-colors', sm ? 'h-7 px-2.5 text-[12.5px]' : 'h-8 px-3 text-sm', on ? 'bg-white text-slate-900 font-semibold shadow-sm' : 'text-slate-600 hover:text-slate-900')}>{l}</button>); })}
+      </div>
+    </>
+  );
+}
+
 export function Seg<T extends string>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label?: string }) {
   return (
     <div className="inline-flex bg-slate-100 rounded-lg p-0.5" role="group" aria-label={label}>
