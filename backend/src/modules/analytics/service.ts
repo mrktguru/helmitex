@@ -532,9 +532,14 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       const est = outcome === 'wait';
       if (est) {
         // начислений ещё нет — прогноз по начислениям товара за 28 дней
-        const rev = o.price * o.qty;
-        add('rev', 'Цена продажи (прогноз)', rev, 'начислений ещё нет');
-        if (u) { add('comm', `Комиссия ≈ ${Math.round(u.commRate * 100)}%`, -rev * u.commRate); add('logi', 'Логистика (средняя по товару)', -u.logi * o.qty); add('partner', 'Эквайринг (оценка)', -rev * u.acqRate); if (u.fees) add('partner', 'Сборы по товару (средние)', -u.fees * o.qty); }
+        // как в Сводке «по заказам»: ожидаемые штуки = заказ × выкуп товара; логистика и потери на невыкупах/возвратах — средние на выкупленную штуку за 28 дней
+        const bo = u?.buyout ?? 1, eq = o.qty * bo, rev = o.price * eq;
+        add('rev', bo < 1 ? `Цена × выкуп ${Math.round(bo * 100)}% (прогноз)` : 'Цена продажи (прогноз)', rev, 'начислений ещё нет');
+        if (u) {
+          add('comm', `Комиссия ≈ ${Math.round(u.commRate * 100)}%`, -rev * u.commRate); add('logi', 'Логистика (средняя по товару)', -u.logi * eq);
+          if (u.ret) add('rlogi', 'Невыкупы и возвраты (средние)', -u.ret * eq);
+          add('partner', 'Эквайринг (оценка)', -rev * u.acqRate); if (u.fees) add('partner', 'Сборы по товару (средние)', -u.fees * eq);
+        }
       } else {
         const sales = g('buyer') + g('bonus') + g('coinvest');
         add('rev', 'Сумма реализации', g('buyer'), 'оплатил покупатель'); add('rev', 'Баллы за скидки', g('bonus'), 'доплата Ozon'); add('rev', 'Программы партнёров', g('coinvest'));
@@ -556,10 +561,11 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       const day = ymd(o.day); const f = fun.get(`${o.sku}|${day}`); const n = cnt.get(`${o.sku}|${day}`) ?? 0;
       if (f?.spendClick && n && o.status !== 'cancelled') add('ads', 'Клики — оценка', -f.spendClick / n, `${rub0(f.spendClick)} за день по товару ÷ ${n} ${n === 1 ? 'заказ' : n < 5 ? 'заказа' : 'заказов'}`);
       // налог и себестоимость
-      const base = est ? o.price * o.qty * (u?.buyerRate ?? 1) : g('buyer') + g('ret:buyer');
-      const netQty = est ? o.qty : qtySold + qtyRet;
+      const eq = est ? o.qty * (u?.buyout ?? 1) : 0;
+      const base = est ? o.price * eq * (u?.buyerRate ?? 1) : g('buyer') + g('ret:buyer');
+      const netQty = est ? eq : qtySold + qtyRet;
       const costU = c.costAt(o.sku, day) ?? 0;
-      if (netQty > 0 && costU) add('cost', `Себестоимость ${netQty} × ${rub0(costU)}`, -costU * netQty);
+      if (netQty > 0 && costU) add('cost', `Себестоимость ${netQty.toLocaleString('ru-RU', { maximumFractionDigits: 2 })} × ${rub0(costU)}`, -costU * netQty);
       const preTax = L.reduce((a, l) => a + l.v, 0);
       const svcSum = -L.filter((l) => l.col !== 'rev' && l.col !== 'ret' && l.col !== 'cost').reduce((a, l) => a + l.v, 0);
       if (base > 0) add('tax', t.mode === 'usn6' ? `Налог ${t.rate}% от оплаты покупателя ${rub0(base)}` : 'Налог по режиму из настроек', -taxOf(t, base, preTax, svcSum));
