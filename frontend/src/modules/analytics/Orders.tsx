@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import type { AnalyticsApi, Scheme } from './api';
-import { dm, fmt, pc, rub } from './ui';
+import { addDays, dm, fmt, pc, rub, todayMsk } from './ui';
 
 type Col = 'rev' | 'ret' | 'comm' | 'logi' | 'rlogi' | 'partner' | 'fine' | 'ads' | 'tax' | 'cost';
 const COLS: { k: Col; l: string; full: string; h: string; g: string }[] = [
@@ -46,7 +46,18 @@ type Src = 'all' | 'ad' | 'organic' | 'unknown';
 // все заказы рекламные (или ни одного) — источник тоже известен точно
 const srcOf = (r: any): Exclude<Src, 'all'> => (r.src.cpo || (r.src.all > 0 && r.src.ad >= r.src.all) ? 'ad' : r.src.ad === 0 ? 'organic' : 'unknown');
 
-export default function Orders({ api, from, to, scheme }: { api: AnalyticsApi; from: string; to: string; scheme: Scheme }) {
+const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+const monthEnd = (m0: string) => addDays(new Date(Date.UTC(+m0.slice(0, 4), +m0.slice(5, 7), 1)).toISOString().slice(0, 10), -1);
+const HATCH = { backgroundImage: 'repeating-linear-gradient(135deg, rgba(23,138,130,.35) 0 3px, transparent 3px 6px)' };
+// части шкалы закрытия: исходы заказа
+const PARTS: { k: string; l: string; of: (r: any) => boolean; cls: string; style?: object }[] = [
+  { k: 'done', l: 'выкуплено', of: (r) => r.outcome === 'done', cls: 'bg-brand-500' },
+  { k: 'lost', l: 'возвраты и невыкупы', of: (r) => r.outcome === 'return' || r.outcome === 'nopick', cls: 'bg-orange-300' },
+  { k: 'cancel', l: 'отмены', of: (r) => r.outcome === 'cancel', cls: 'bg-slate-300' },
+  { k: 'wait', l: 'в пути', of: (r) => r.est, cls: '', style: HATCH },
+];
+
+export default function Orders({ api, from, to, scheme, onPeriod, onScheme }: { api: AnalyticsApi; from: string; to: string; scheme: Scheme; onPeriod: (from: string, to: string) => void; onScheme: (s: Scheme) => void }) {
   const [data, setData] = useState<any>(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -78,8 +89,11 @@ export default function Orders({ api, from, to, scheme }: { api: AnalyticsApi; f
   };
   const rows = useMemo(() => all.filter((r) => pass(r)), [data, q, sku, src, out, why, scheme]);
   const t = useMemo(() => {
-    const s = { n: rows.length, wait: 0, minus: 0, lost: 0, profit: 0, mp: 0, mc: 0 };
-    for (const r of rows) { s.profit += r.profit; if (r.col.cost < -0.5) { s.mp += r.profit; s.mc -= r.col.cost; } if (r.est) s.wait++; else if (r.profit < 0) { s.minus++; s.lost += r.profit; } }
+    const s = { n: rows.length, wait: 0, profit: 0, mp: 0, mc: 0, parts: PARTS.map((x) => ({ ...x, n: 0, pf: 0 })) };
+    for (const r of rows) {
+      s.profit += r.profit; if (r.col.cost < -0.5) { s.mp += r.profit; s.mc -= r.col.cost; } if (r.est) s.wait++;
+      const pt = s.parts.find((x) => x.of(r)); if (pt) { pt.n++; pt.pf += r.profit; }
+    }
     return s;
   }, [rows]);
   const shop: any[] = data?.shop ?? [];
@@ -110,15 +124,32 @@ export default function Orders({ api, from, to, scheme }: { api: AnalyticsApi; f
   const th = th0 + ' text-right';
   const groups: { g: string; n: number }[] = []; for (const c of COLS) { const g = groups[groups.length - 1]; if (g && g.g === c.g) g.n++; else groups.push({ g: c.g, n: 1 }); }
   const sep = (i: number) => i === 0 || COLS[i - 1].g !== COLS[i].g;
+  // быстрый выбор периода: вчера, 7 и 30 дней, текущий и прошлый месяц
+  const today = todayMsk(), yest = addDays(today, -1), m0 = today.slice(0, 8) + '01', pm0 = addDays(m0, -1).slice(0, 8) + '01';
+  const presets: [string, string, string][] = [['Вчера', yest, yest], ['7 дней', addDays(yest, -6), yest], ['30 дней', addDays(yest, -29), yest], [MONTHS[+m0.slice(5, 7) - 1], m0, today], [MONTHS[+pm0.slice(5, 7) - 1], pm0, monthEnd(pm0)]];
 
   return (
     <div className={clsx('transition-opacity', busy && 'opacity-60')}>
       <div className="bg-white rounded-xl border border-slate-200 min-w-0">
-        {/* фильтры */}
+        {/* фильтры: 1) схема и период, 2) поиск, товар, источник, 3) исход и причины */}
         <div className="p-3 border-b border-slate-200 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
+            <div className={seg} role="group" aria-label="Схема">
+              {([['all', 'FBO + FBS'], ['FBO', 'FBO'], ['FBS', 'FBS']] as [Scheme, string][]).map(([k, l]) => <button key={k} className={segB(scheme === k)} aria-pressed={scheme === k} onClick={() => onScheme(k)}>{l}</button>)}
+            </div>
+            <span className="w-px h-6 bg-slate-200 mx-1" aria-hidden="true" />
+            <div className="h-8 border border-slate-300 rounded-lg bg-white flex items-center gap-1 px-2 text-sm focus-within:ring-2 focus-within:ring-brand-500/40 focus-within:border-brand-500">
+              <input type="date" aria-label="С" value={from} max={to} onChange={(e) => e.target.value && onPeriod(e.target.value, to)} className="bg-transparent outline-none" />
+              <span className="text-slate-400">—</span>
+              <input type="date" aria-label="По" value={to} min={from} max={todayMsk()} onChange={(e) => e.target.value && onPeriod(from, e.target.value)} className="bg-transparent outline-none" />
+            </div>
+            <div className={seg} role="group" aria-label="Быстрый выбор периода">
+              {presets.map(([l, f, t2]) => <button key={l} className={segB(from === f && to === t2)} aria-pressed={from === f && to === t2} onClick={() => onPeriod(f, t2)}>{l}</button>)}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <label className="relative"><span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"><Search /></span>
-              <input className={clsx(ctl, 'pl-8 w-[260px]')} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Отправление, заказ, товар или артикул" aria-label="Поиск по отправлению или товару" /></label>
+              <input className={clsx(ctl, 'pl-8 w-[280px]')} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Отправление, заказ, товар или артикул" aria-label="Поиск по отправлению или товару" /></label>
             <select className={clsx(ctl, 'max-w-[280px]')} value={sku} onChange={(e) => setSku(e.target.value)} aria-label="Товар">
               <option value="">Все товары</option>{skus.map(([k, v]) => <option key={k} value={k}>{v.name}{v.offer ? ` · ${v.offer}` : ''}</option>)}
             </select>
@@ -139,14 +170,26 @@ export default function Orders({ api, from, to, scheme }: { api: AnalyticsApi; f
           </div>
         </div>
 
-        {/* строка-реестр */}
-        <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[13px] text-slate-600 px-3 py-2.5 border-b border-slate-200 bg-slate-50/70">
-          <span><b className="font-mono text-slate-900">{fmt(t.n)}</b> {t.n % 10 === 1 && t.n % 100 !== 11 ? 'заказ' : 'заказов'}{t.wait ? <span className="text-slate-400"> ({t.wait} в пути)</span> : null}</span>
-          <span>прибыль заказов <b className={clsx('font-mono', t.profit < 0 ? 'text-red-700' : 'text-slate-900')}>{sgn(t.profit)}</b>{t.mc > 0 && <span className="text-slate-500" title="прибыль заказов с себестоимостью ÷ их себестоимость"> · маржа <b className={clsx('font-mono', t.mp < 0 ? 'text-red-700' : 'text-slate-900')}>{pc(t.mp / t.mc, 0)}</b></span>}</span>
-          {t.minus > 0 && <span><button className="text-brand-700 underline decoration-brand-700/30 underline-offset-2 hover:decoration-brand-700" onClick={() => setOut('minus')}>{t.minus} в минусе</button> на <b className="font-mono text-red-700">{rub(t.lost)}</b></span>}
-          <span className="relative">вне заказов <button className="font-mono text-brand-700 underline decoration-brand-700/30 underline-offset-2 hover:decoration-brand-700" onClick={() => setShopOpen((v) => !v)} aria-expanded={shopOpen}>{rub(shopSum)}</button>
-            {shopOpen && <ShopPop shop={shop} sum={shopSum} onClose={() => setShopOpen(false)} />}</span>
-          <span className="ml-auto">итог магазина <b className={clsx('font-mono', t.profit + shopSum < 0 ? 'text-red-700' : 'text-slate-900')}>{sgn(t.profit + shopSum)}</b>{filtered && <span className="text-slate-400 text-[12px]"> · расходы вне заказов — за весь период</span>}</span>
+        {/* шкала закрытия: под каждым отрезком — его заказы и прибыль; справа — итог с прогнозом */}
+        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-end gap-x-6 gap-y-3">
+          <div className="flex-1 min-w-[320px]">
+            <div className="text-[12px] text-slate-500 mb-1.5"><b className="font-mono text-slate-900">{fmt(t.n)}</b> {t.n % 10 === 1 && t.n % 100 !== 11 ? 'заказ' : 'заказов'}{t.wait ? <> · закрыто <b className="font-mono text-slate-900">{fmt(t.n - t.wait)}</b>, прибыль по ним — факт; по заказам в пути — прогноз по выкупу товара</> : ' · все закрыты, прибыль — факт'}</div>
+            <div className="flex gap-[2px]">
+              {t.parts.filter((x) => x.n > 0).map((x) => (
+                <div key={x.k} style={{ flex: `${x.n} 1 0`, minWidth: 96 }}>
+                  <div className={clsx('h-2 rounded-sm', x.cls)} style={x.style} />
+                  <div className="mt-1.5 text-[12px] text-slate-500 truncate">{x.l} <b className="font-mono text-slate-900">{fmt(x.n)}</b></div>
+                  <div className={clsx('font-mono text-[14px] font-semibold whitespace-nowrap', x.pf < -0.5 ? 'text-red-700' : 'text-slate-900')}>{x.k === 'wait' ? '≈ ' : ''}{sgn(x.pf)}</div>
+                </div>))}
+            </div>
+          </div>
+          <div className="shrink-0 text-right text-[13px] text-slate-600 sm:border-l border-slate-200 sm:pl-6 space-y-1">
+            <div>прибыль заказов <b className={clsx('font-mono text-[18px]', t.profit < 0 ? 'text-red-700' : 'text-slate-900')}>{t.wait ? '≈ ' : ''}{sgn(t.profit)}</b>{t.mc > 0 && <span title="прибыль заказов с себестоимостью ÷ их себестоимость"> · маржа <b className="font-mono text-slate-900">{pc(t.mp / t.mc, 0)}</b></span>}</div>
+            <div><span className="relative">вне заказов <button className="font-mono text-brand-700 underline decoration-brand-700/30 underline-offset-2 hover:decoration-brand-700" onClick={() => setShopOpen((v) => !v)} aria-expanded={shopOpen}>{rub(shopSum)}</button>
+              {shopOpen && <ShopPop shop={shop} sum={shopSum} onClose={() => setShopOpen(false)} />}</span>
+              {' · '}итог магазина <b className={clsx('font-mono', t.profit + shopSum < 0 ? 'text-red-700' : 'text-slate-900')}>{t.wait ? '≈ ' : ''}{sgn(t.profit + shopSum)}</b></div>
+            {filtered && <div className="text-slate-400 text-[12px]">расходы вне заказов — за весь период</div>}
+          </div>
         </div>
 
         {/* лента */}
