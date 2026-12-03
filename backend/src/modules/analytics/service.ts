@@ -214,7 +214,8 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
   }
   const pack = (b: Bucket) => {
     const o: Record<string, unknown> = { key: b.key, days: b.days };
-    for (const [k, v] of Object.entries(b)) if (typeof v === 'number') o[k] = round(v);
+    // доли (маржа, ДРР) — точнее: иначе 10,4% показалось бы как 10,0%
+    for (const [k, v] of Object.entries(b)) if (typeof v === 'number') o[k] = k === 'margin' ? round(v, 4) : round(v);
     o.position = b.posN ? round(b.posSum / b.posN, 1) : null;
     return o;
   };
