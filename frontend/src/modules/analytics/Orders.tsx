@@ -78,8 +78,8 @@ export default function Orders({ api, from, to, scheme }: { api: AnalyticsApi; f
   };
   const rows = useMemo(() => all.filter((r) => pass(r)), [data, q, sku, src, out, why, scheme]);
   const t = useMemo(() => {
-    const s = { n: rows.length, wait: 0, minus: 0, lost: 0, profit: 0 };
-    for (const r of rows) { s.profit += r.profit; if (r.est) s.wait++; else if (r.profit < 0) { s.minus++; s.lost += r.profit; } }
+    const s = { n: rows.length, wait: 0, minus: 0, lost: 0, profit: 0, mp: 0, mc: 0 };
+    for (const r of rows) { s.profit += r.profit; if (r.col.cost < -0.5) { s.mp += r.profit; s.mc -= r.col.cost; } if (r.est) s.wait++; else if (r.profit < 0) { s.minus++; s.lost += r.profit; } }
     return s;
   }, [rows]);
   const shop: any[] = data?.shop ?? [];
@@ -142,7 +142,7 @@ export default function Orders({ api, from, to, scheme }: { api: AnalyticsApi; f
         {/* строка-реестр */}
         <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[13px] text-slate-600 px-3 py-2.5 border-b border-slate-200 bg-slate-50/70">
           <span><b className="font-mono text-slate-900">{fmt(t.n)}</b> {t.n % 10 === 1 && t.n % 100 !== 11 ? 'заказ' : 'заказов'}{t.wait ? <span className="text-slate-400"> ({t.wait} в пути)</span> : null}</span>
-          <span>прибыль заказов <b className={clsx('font-mono', t.profit < 0 ? 'text-red-700' : 'text-slate-900')}>{sgn(t.profit)}</b></span>
+          <span>прибыль заказов <b className={clsx('font-mono', t.profit < 0 ? 'text-red-700' : 'text-slate-900')}>{sgn(t.profit)}</b>{t.mc > 0 && <span className="text-slate-500" title="прибыль заказов с себестоимостью ÷ их себестоимость"> · маржа <b className={clsx('font-mono', t.mp < 0 ? 'text-red-700' : 'text-slate-900')}>{pc(t.mp / t.mc, 0)}</b></span>}</span>
           {t.minus > 0 && <span><button className="text-brand-700 underline decoration-brand-700/30 underline-offset-2 hover:decoration-brand-700" onClick={() => setOut('minus')}>{t.minus} в минусе</button> на <b className="font-mono text-red-700">{rub(t.lost)}</b></span>}
           <span className="relative">вне заказов <button className="font-mono text-brand-700 underline decoration-brand-700/30 underline-offset-2 hover:decoration-brand-700" onClick={() => setShopOpen((v) => !v)} aria-expanded={shopOpen}>{rub(shopSum)}</button>
             {shopOpen && <ShopPop shop={shop} sum={shopSum} onClose={() => setShopOpen(false)} />}</span>
@@ -156,14 +156,14 @@ export default function Orders({ api, from, to, scheme }: { api: AnalyticsApi; f
               <tr>{/* группы колонок */}
                 <th className={clsx(th0, 'top-0 left-0 z-30')} style={{ minWidth: 64 }} /><th className={clsx(th0, 'top-0 left-[64px] z-30')} /><th className={clsx(th, 'top-0')} colSpan={3} />
                 {groups.map((g) => <th key={g.g} colSpan={g.n} className={clsx(th, 'top-0 text-center text-[10.5px] uppercase tracking-wider font-semibold text-brand-700 border-l border-slate-100')}>{g.g}</th>)}
-                <th className={clsx(th, 'top-0 border-l border-slate-100')} colSpan={2} />
+                <th className={clsx(th, 'top-0 border-l border-slate-100')} colSpan={3} />
               </tr>
               <tr>
                 <th className={clsx(th0, 'top-[27px] left-0 z-30 text-left')}>Дата</th>
                 <th className={clsx(th0, 'top-[27px] left-[64px] z-30 text-left')} style={{ minWidth: 240 }}>Отправление · товар</th>
                 <th className={clsx(th0, 'top-[27px] text-left pl-3.5')}>Схема</th><th className={clsx(th0, 'top-[27px] text-left')}>Источник</th><th className={clsx(th, 'top-[27px]')}>Цена</th>
                 {COLS.map((c, i) => <th key={c.k} className={clsx(th, 'top-[27px]', sep(i) && 'border-l border-slate-100')} title={c.h}>{c.l}</th>)}
-                <th className={clsx(th, 'top-[27px] border-l border-slate-100')}>Прибыль</th><th className={clsx(th0, 'top-[27px] text-left')}>Почему</th>
+                <th className={clsx(th, 'top-[27px] border-l border-slate-100')}>Прибыль</th><th className={clsx(th, 'top-[27px]')} title="маржа от себестоимости: прибыль заказа ÷ себестоимость (прибыль = цена − себестоимость − комиссии, логистика, реклама, штрафы Ozon − налог)">Маржа</th><th className={clsx(th0, 'top-[27px] text-left')}>Почему</th>
               </tr>
             </thead>
             <tbody>
@@ -179,9 +179,10 @@ export default function Orders({ api, from, to, scheme }: { api: AnalyticsApi; f
                   <td className="px-2 py-1.5 border-b border-slate-100 text-right font-mono whitespace-nowrap">{rub(r.price * r.qty)}{r.ref && r.actions.length > 0 && r.price < r.ref - 0.5 ? <div className="text-[11px] text-slate-400 line-through">{rub(r.ref * r.qty)}</div> : null}</td>
                   {COLS.map((c, i) => { const v = r.col[c.k]; return <td key={c.k} className={clsx('px-2 py-1.5 border-b border-slate-100 text-right font-mono whitespace-nowrap', sep(i) && 'border-l border-l-slate-100', Math.abs(v) < 0.5 ? 'text-slate-300' : v < 0 ? 'text-red-700' : '')}>{Math.abs(v) < 0.5 ? '—' : rub(v)}</td>; })}
                   <td className={clsx('px-2 py-1.5 border-b border-slate-100 border-l border-l-slate-100 text-right font-mono font-semibold whitespace-nowrap', r.profit < 0 ? 'text-red-700' : 'text-green-700')}>{r.est && <span className="text-slate-400 font-normal" title="начислений ещё нет — прогноз">≈ </span>}{sgn(r.profit)}</td>
+                  <td className={clsx('px-2 py-1.5 border-b border-slate-100 text-right font-mono whitespace-nowrap', r.col.cost < -0.5 ? (r.profit < 0 ? 'text-red-700' : 'text-slate-700') : 'text-slate-300')}>{r.col.cost < -0.5 ? <>{r.est && <span className="text-slate-400">≈ </span>}{pc(r.profit / -r.col.cost, 0)}</> : '—'}</td>
                   <td className="px-2 py-1.5 border-b border-slate-100"><Tags r={r} /></td>
                 </tr>); })}
-              {rows.length === 0 && <tr><td colSpan={COLS.length + 7} className="py-10 text-center text-slate-500">Под фильтры не попал ни один заказ. {filtered && <button className="text-brand-700 underline underline-offset-2" onClick={reset}>Сбросить фильтры</button>}</td></tr>}
+              {rows.length === 0 && <tr><td colSpan={COLS.length + 8} className="py-10 text-center text-slate-500">Под фильтры не попал ни один заказ. {filtered && <button className="text-brand-700 underline underline-offset-2" onClick={reset}>Сбросить фильтры</button>}</td></tr>}
             </tbody>
           </table>
           {rows.length > limit && <div className="p-3 text-center"><button className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:border-slate-400 text-sm" onClick={() => setLimit((l) => l + 300)}>Показать ещё {fmt(Math.min(300, rows.length - limit))} из {fmt(rows.length - limit)}</button></div>}
@@ -285,6 +286,6 @@ function Statement({ x }: { x: any }) {
         {(items.length > 1 || items[0].note) && items.map((l, i) => <div key={i} className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 py-0.5 text-[12.5px] text-slate-600"><span className="pl-3">{l.label}{l.note && <span className="block text-[11px] text-slate-400">{l.note}</span>}</span><span className={clsx('font-mono text-[12px]', l.v < 0 && 'text-red-700')}>{rub(l.v, 2)}</span></div>)}
       </Fragment>); })}
     <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 pt-2 mt-2 border-t-2 border-slate-200 text-[13px] font-semibold"><span>= Прибыль заказа</span><span className={clsx('font-mono', x.profit < 0 ? 'text-red-700' : 'text-green-700')}>{rub(x.profit, 2)}</span></div>
-    {x.outcome === 'done' && x.col.cost < 0 && <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 text-[12px] text-slate-500 mt-0.5"><span>маржа от себестоимости</span><span className="font-mono">{pc(x.profit / -x.col.cost, 0)}</span></div>}
+    {x.col.cost < -0.5 && <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 text-[12px] text-slate-500 mt-0.5"><span>маржа от себестоимости</span><span className="font-mono">{pc(x.profit / -x.col.cost, 0)}</span></div>}
   </div>;
 }
