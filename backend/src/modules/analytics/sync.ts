@@ -63,9 +63,16 @@ export function createSync(host: AnalyticsHost) {
               put(sku, scheme, 'coinvest', num(c.coinvestment));
               // С 01.12.2026 компенсация скидки (bonus) не входит в sale_amount — придёт отдельно
               if (Math.abs(seller - sale) > 1) put(sku, scheme, 'bonusExtra', num(c.bonus));
+              // возвраты отдельно — для раскладки «как в отчёте Ozon»: выручка и возвраты, вознаграждение и его возврат
+              if (sign < 0) {
+                put(sku, scheme, 'ret:buyer', num(c.sale_price)); put(sku, scheme, 'ret:bonus', num(c.bonus));
+                put(sku, scheme, 'ret:coinvest', num(c.coinvestment)); put(sku, scheme, 'ret:commission', num(c.commission));
+              }
             }
             const deliv = num(p.delivery?.total_accrued);
             if (deliv) put(sku, scheme, sign < 0 ? 'retLogistics' : 'logistics', deliv, sign < 0 ? qty : 0);
+            // услуги доставки по типам (логистика, обратная логистика, доставка до ПВЗ, drop-off…) — их сумма = total_accrued
+            for (const sv of p.delivery?.services ?? []) if (num(sv.accrued)) put(sku, scheme, `svc:${sv.type_id}`, num(sv.accrued));
           }
         } else if (a.accrued_category === 'ITEM') {
           for (const f of a.item_fees?.fees ?? []) for (const x of f.fees ?? []) put(String(f.sku), '', `item:${x.type_id}`, num(x.accrued));

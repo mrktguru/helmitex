@@ -10,8 +10,9 @@ export type Scheme = 'all' | 'FBO' | 'FBS';
 const round = (x: number, k = 2) => Math.round(x * 10 ** k) / 10 ** k;
 const dim = (d: string) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7), 0)).getUTCDate();
 
-interface AccDay { qty: number; rev: number; buyer: number; sale: number; commission: number; bonusExtra: number; logistics: number; retLogistics: number; retQty: number; items: Record<string, number> }
-const zeroAcc = (): AccDay => ({ qty: 0, rev: 0, buyer: 0, sale: 0, commission: 0, bonusExtra: 0, logistics: 0, retLogistics: 0, retQty: 0, items: {} });
+interface AccDay { qty: number; rev: number; buyer: number; sale: number; commission: number; bonusExtra: number; logistics: number; retLogistics: number; retQty: number; items: Record<string, number>; parts: Record<string, number> }
+// parts — детализация для раскладки «как в отчёте Ozon»: bonus, coinvest, ret:* (возвраты), svc:<тип> (услуги доставки)
+const zeroAcc = (): AccDay => ({ qty: 0, rev: 0, buyer: 0, sale: 0, commission: 0, bonusExtra: 0, logistics: 0, retLogistics: 0, retQty: 0, items: {}, parts: {} });
 
 // Сырые данные за период из базы модуля и хозяина
 async function loadRaw(host: AnalyticsHost, skus: string[], from: string, to: string, scheme: Scheme) {
@@ -41,7 +42,9 @@ async function loadRaw(host: AnalyticsHost, skus: string[], from: string, to: st
       case 'bonusExtra': a.bonusExtra += r.amount; break;
       case 'logistics': a.logistics += r.amount; break;
       case 'retLogistics': a.retLogistics += r.amount; a.retQty += r.qty; break;
-      default: if (r.field.startsWith('item:')) a.items[r.field] = (a.items[r.field] ?? 0) + r.amount;
+      default:
+        if (r.field.startsWith('item:')) a.items[r.field] = (a.items[r.field] ?? 0) + r.amount;
+        else if (r.field === 'bonus' || r.field === 'coinvest' || r.field.startsWith('ret:') || r.field.startsWith('svc:')) a.parts[r.field] = (a.parts[r.field] ?? 0) + r.amount;
     }
     accBy.set(k, a);
   }
@@ -235,10 +238,11 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     };
     const cur = one(m0, mEnd, q.basis), prev = one(pm0, pmEnd, q.basis);
     const breakdown = await monthBreakdown(c, m0, mEnd, q.basis);
+    const ozon = ozonGroups(c, m0, mEnd, q.basis);
     const schemes = q.scheme === 'all' ? { FBO: pack(one(m0, mEnd, q.basis, 'FBO')), FBS: pack(one(m0, mEnd, q.basis, 'FBS')) } : null;
     const days = dateRange(q.from, q.to);
     return {
-      month: { key: q.month, days: dateRange(m0, mEnd).length, cur: pack(cur), prev: pack(prev), schemes, breakdown },
+      month: { key: q.month, days: dateRange(m0, mEnd).length, cur: pack(cur), prev: pack(prev), schemes, breakdown, ozon },
       daily: bucketize(c, days, q.basis, 'day', all, true).map(pack),
       buckets: bucketize(c, days, q.basis, q.gran, all, true).map(pack),
       shopFees: shopFeeList(c, m0, mEnd),
@@ -250,6 +254,111 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     for (const b of list) { m = addMoney(m, b); for (const k of ['views', 'pdp', 'carts', 'orders', 'adOrders', 'ordRev', 'buyer', 'searchViews', 'adViews', 'adClicks', 'adCarts', 'posSum', 'posN']) f[k] = (f[k] ?? 0) + (b as any)[k]; days += b.days; dates.push(...b.dates); }
     return { key: list[0]?.key ?? '', days, dates, ...finish(m, taxFor(c.s.tax, dates[0] ?? todayMsk()), c.s.margin), ...f };
   }
+  // ───────── «Куда уходят деньги» как в отчёте Ozon: группы статей ─────────
+  // Суммы групп складываются ровно в итоги модуля (выручка, комиссия, логистика, эквайринг, сборы, реклама, расходы магазина):
+  // детализация лишь разносит их по статьям Ozon. Чего не удалось разнести — строкой «Прочее» в своей группе.
+  type GLine = { key: string; label: string; amount: number; note?: string };
+  type Group = { key: string; label: string; amount: number; lines: GLine[] };
+  function ozonGroups(c: Ctx, from: string, to: string, basis: Basis) {
+    const days = dateRange(from, to);
+    let M = zeroMoney();
+    for (const d of days) M = addMoney(M, dayBucket(c, d, basis, c.skus, true).m);
+    const R = finish(M, taxFor(c.s.tax, from), c.s.margin);
+    const name = (key: string) => store.feeType(c.s, key).label.replace(/\s*\(тип \d+\)$/, '');
+    const code = (key: string) => store.feeType(c.s, key).code ?? '';
+    const G = new Map<string, Group>();
+    const LABEL: Record<string, string> = {
+      rev: 'Выручка (продажи, баллы за скидки, программы партнёров)', ret: 'Возвраты', comm: 'Комиссия Ozon', logi: 'Логистика и доставка',
+      fbo: 'Услуги FBO (склад, кросс-докинг)', partner: 'Услуги партнёров (эквайринг, ПВЗ)', ads: 'Продвижение и реклама',
+      fines: 'Штрафы и прочие услуги', subs: 'Подписки', other: 'Прочие начисления',
+    };
+    // amount — со знаком строки: доход «+», расход «−»
+    const add = (g: string, key: string, label: string, amount: number, note?: string) => {
+      if (Math.abs(amount) < 0.005) return;
+      const grp = G.get(g) ?? { key: g, label: LABEL[g], amount: 0, lines: [] }; G.set(g, grp);
+      grp.amount += amount;
+      const l = grp.lines.find((x) => x.key === key); if (l) l.amount += amount; else grp.lines.push({ key, label, amount, note });
+    };
+    const isPartner = (key: string) => /партн/i.test(name(key)) || /Agent|Reinvoice|PickUpPoint|Partner/.test(code(key)) || key.endsWith(':29');
+    const isFbo = (key: string) => /CrossDock|Placement|Storage/.test(code(key)) && !/Agent/.test(code(key));
+    const isPromo = (key: string) => /Review|Points|Cashback|Bonus|Promotion/.test(code(key));
+
+    if (basis === 'accr') {
+      // начисления по артикулам и дням: выручка, возвраты, комиссия, услуги доставки, сборы по товару
+      const P: Record<string, number> = {}; let buyer = 0, commission = 0;
+      for (const d of days) for (const sku of c.skus) {
+        const a = c.raw.accBy.get(`${sku}|${d}`); if (!a) continue;
+        const k = c.raw.filtered ? 1 : c.share(sku);
+        buyer += a.buyer * k; commission += a.commission * k;
+        for (const [f, v] of Object.entries(a.parts)) P[f] = (P[f] ?? 0) + v * k;
+        for (const [f, v] of Object.entries(a.items)) P[f] = (P[f] ?? 0) + v * k;
+      }
+      const rb = P['ret:buyer'] ?? 0, rbo = P['ret:bonus'] ?? 0, rc = P['ret:coinvest'] ?? 0;
+      add('rev', 'sale', 'Сумма реализации', buyer - rb); add('rev', 'bonus', 'Баллы за скидки', (P.bonus ?? 0) - rbo); add('rev', 'coinvest', 'Программы партнёров', (P.coinvest ?? 0) - rc);
+      add('ret', 'sale', 'Возврат суммы реализации', rb); add('ret', 'bonus', 'Баллы за скидки', rbo); add('ret', 'coinvest', 'Программы партнёров', rc);
+      const revParts = buyer + (P.bonus ?? 0) + (P.coinvest ?? 0);
+      add('rev', 'rest', 'Прочее (разница с ценой продавца)', M.rev - revParts);
+      const rcm = P['ret:commission'] ?? 0;
+      add('comm', 'sale', 'Вознаграждение за продажу', commission - rcm); add('comm', 'ret', 'Возврат вознаграждения', rcm);
+      add('comm', 'rest', 'Компенсация скидки и прочее', -M.comm - commission);
+      // услуги доставки: логистика Ozon или партнёры
+      let svc = 0;
+      for (const [f, v] of Object.entries(P)) if (f.startsWith('svc:')) { svc += v; add(isPartner(f) ? 'partner' : 'logi', f, name(f), v); }
+      add('logi', 'rest', 'Прочее по доставке', -(M.logi + M.ret) - svc);
+      // сборы по товару: эквайринг и партнёры, склад, прочее
+      let acq = 0, fees = 0;
+      for (const [f, v] of Object.entries(P)) {
+        if (!f.startsWith('item:')) continue;
+        const cat = store.feeType(c.s, f).cat;
+        if (cat === 'ignore') continue;
+        if (cat === 'acq') { acq += v; add('partner', f, name(f), v); continue; }
+        fees += v;
+        add(isPartner(f) ? 'partner' : isFbo(f) ? 'fbo' : v > 0 ? 'other' : 'fines', f, name(f), v);
+      }
+      add('partner', 'acq-rest', 'Эквайринг: прочее', -M.acq - acq);
+      add('fines', 'fees-rest', 'Сборы по товару: прочее', -M.fees - fees);
+    } else {
+      // по заказам — прогноз: статьи Ozon по товару оцениваются по начислениям за 28 дней, без детализации
+      add('rev', 'orders', 'Заказы × выкуп по цене продажи', M.rev, 'прогноз по заказам');
+      add('comm', 'comm', 'Вознаграждение Ozon (оценка)', -M.comm);
+      add('logi', 'logi', 'Логистика и доставка (оценка)', -(M.logi + M.ret));
+      add('partner', 'acq', 'Эквайринг (оценка)', -M.acq);
+      add('fines', 'fees', 'Сборы по товару (оценка)', -M.fees);
+    }
+    // реклама — из статистики Performance, как во всех расчётах модуля
+    add('ads', 'click', 'Оплата за клик', -M.adsClick); add('ads', 'cpo', 'Оплата за заказ', -M.adsOrder);
+    for (const x of c.cpoAll) { const v = days.reduce((a, d) => a + (c.raw.cpo.get(d)?.[x.id] ?? 0), 0); add('ads', 'cpoAll:' + x.id, `Оплата за заказ — ${x.title}`, -v, 'по товарам Ozon не делит'); }
+    add('ads', 'cpo-rest', 'Оплата за заказ — прочее', -(M.adsAll - c.cpoAll.reduce((a, x) => a + days.reduce((s, d) => s + (c.raw.cpo.get(d)?.[x.id] ?? 0), 0), 0)));
+    // расходы магазина: фактом за день; подписки — на 30 дней
+    let shop = 0;
+    for (const d of days) {
+      for (const [f, v] of Object.entries(c.raw.shop.get(d) ?? {})) {
+        if (store.feeType(c.s, f).cat !== 'shop') continue;
+        shop += v;
+        add(isFbo(f) ? 'fbo' : isPromo(f) ? 'ads' : 'fines', f, name(f), -v);
+      }
+      for (let i = 0; i < 30; i++) for (const [f, v] of Object.entries(c.raw.shop.get(addDays(d, -i)) ?? {})) {
+        if (store.feeType(c.s, f).cat !== 'subscription') continue;
+        shop += v / 30; add('subs', f, name(f), -v / 30, 'списание делится на 30 дней');
+      }
+    }
+    add('fines', 'shop-rest', 'Расходы магазина: прочее', -(M.shop - shop));
+    // доходы среди расходов («Инвентаризация взаиморасчётов» +704) — в «Прочие начисления»
+    for (const g of ['fines', 'fbo'] as const) {
+      const grp = G.get(g); if (!grp) continue;
+      for (const l of [...grp.lines]) if (l.amount > 0.5 && !l.key.endsWith('rest')) { grp.lines.splice(grp.lines.indexOf(l), 1); grp.amount -= l.amount; add('other', l.key, l.label, l.amount); }
+    }
+    const order = ['rev', 'ret', 'comm', 'logi', 'fbo', 'partner', 'ads', 'fines', 'subs', 'other'];
+    const groups = order.map((k) => G.get(k)).filter((g): g is Group => !!g && (Math.abs(g.amount) >= 0.5 || g.lines.some((l) => Math.abs(l.amount) >= 0.5)))
+      .map((g) => ({ ...g, amount: round(g.amount), lines: g.lines.filter((l) => Math.abs(l.amount) >= 0.5).sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount)).map((l) => ({ ...l, amount: round(l.amount) })) }));
+    const toPay = R.payout - M.ads - M.shop;
+    const t = taxFor(c.s.tax, from);
+    return {
+      groups, revNet: round(M.rev), toPay: round(toPay), cost: round(M.cost), pre: round(R.pre), tax: round(R.tax), net: round(R.net),
+      taxLabel: t.mode === 'usn6' ? `Налог ${t.rate}% от оплаты покупателей (${Math.round(M.taxBase).toLocaleString('ru-RU')} ₽)` : t.mode === 'usn15' ? `Налог ${t.rate}% с прибыли (мин. 1% от оплаты покупателей)` : t.mode === 'usnvat' ? `УСН ${t.rate}% + НДС ${t.vat}% от оплаты покупателей` : `НДС ${t.vat}% и налог на прибыль ${t.profitTax}%`,
+    };
+  }
+
   // Что внутри строк «Куда уходят деньги»: по артикулам, по кампаниям, по типам расходов магазина
   async function monthBreakdown(c: Ctx, from: string, to: string, basis: Basis) {
     const days = dateRange(from, to);

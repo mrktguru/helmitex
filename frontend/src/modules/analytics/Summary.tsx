@@ -40,24 +40,21 @@ export default function Summary({ api, from, to, basis, scheme }: { api: Analyti
     ['Налоги', 'tax', kr(M.tax), 0, `с оплаты покупателей ${kr(M.taxBase)}`],
     ['Чистая прибыль', 'net', kr(M.net), 1, `маржа ${pc(M.margin)}`],
   ];
-  // [подпись, сумма, тип строки, что внутри: поле Money по артикулам | кампании | расходы магазина]
-  const wf: [string, number, string | undefined, string | undefined][] = [
-    ['Выручка по цене продажи', M.rev, 'start', 'rev'], ['Комиссия Ozon', -M.comm, undefined, 'comm'], ['Логистика', -M.logi, undefined, 'logi'], ['Эквайринг', -M.acq, undefined, 'acq'],
-    ['Хранение и сборы', -M.fees, undefined, 'fees'], ['Возвраты', -M.ret, undefined, 'ret'],
-    ['= К выплате от Ozon', M.payout, 'sub', undefined], ['Реклама: клики', -M.adsClick, undefined, 'campaigns'], ['Реклама: оплата за заказ', -M.adsOrder, undefined, 'adsOrder'],
-    ...(M.adsAll ? [['Реклама: оплата за заказ — все товары', -M.adsAll, undefined, 'adsAll'] as [string, number, string | undefined, string | undefined]] : []),
-    ['Подписки и расходы магазина', -M.shop, undefined, 'shop'], ['Себестоимость', -M.cost, undefined, 'cost'], ['Налоги', -M.tax, undefined, undefined], ['= Чистая прибыль', M.net, 'total', undefined],
-  ];
-  const bd = data.month.breakdown;
-  // строки раскрытия: [ключ, подпись, сумма (₽, со знаком строки), подпись под ней]
-  const subRows = (kind: string, sign: number): [string, string, number, string | null][] => {
-    if (!bd) return [];
-    if (kind === 'campaigns') return (bd.campaigns ?? []).map((c: any) => [c.id, c.title, sign * c.spend, `${fmt(c.clicks)} кликов · ${fmt(c.orders)} заказов · ДРР ${pc(c.ordersMoney ? c.spend / c.ordersMoney : null, 0)}${c.state && c.state !== 'CAMPAIGN_STATE_RUNNING' ? ' · не активна' : ''}`]);
-    if (kind === 'adsAll') return (bd.cpoAll ?? []).map((c: any) => [c.id, c.title, sign * c.amount, 'по товарам Ozon не делит — только расход магазина']);
-    if (kind === 'shop') return bd.shop.map((s: any) => [s.key, s.label, sign * s.amount, s.cat === 'subscription' ? (s.charged ? `подписка · списано в месяце ${rub(s.charged)}, делится на 30 дней` : 'подписка · списана в прошлом месяце, делится на 30 дней') : null]);
-    return bd.skus.filter((x: any) => Math.abs(x[kind]) >= 0.5).sort((a: any, b: any) => Math.abs(b[kind]) - Math.abs(a[kind]))
-      .map((x: any) => [x.sku, x.name, sign * x[kind], kind === 'rev' ? `${fmt(x.units)} шт` : x.units ? `${rub(x[kind] / x.units, 1)} на шт` : null]);
-  };
+  // «Куда уходят деньги» — группы статей как в отчёте Ozon (сервер: month.ozon)
+  const oz = data.month.ozon;
+  const base = oz?.revNet || M.rev || 1;
+  type Row = { key: string; label: string; amount: number; kind: 'group' | 'sub' | 'total'; lines?: { key: string; label: string; amount: number; note?: string }[] };
+  const ozRows: Row[] = oz ? [
+    ...oz.groups.filter((g: any) => g.key === 'rev' || g.key === 'ret').map((g: any) => ({ ...g, kind: 'group' as const })),
+    { key: 'revNet', label: 'Выручка за вычетом возвратов', amount: oz.revNet, kind: 'sub' },
+    ...oz.groups.filter((g: any) => g.key !== 'rev' && g.key !== 'ret').map((g: any) => ({ ...g, kind: 'group' as const })),
+    { key: 'toPay', label: 'К перечислению от Ozon', amount: oz.toPay, kind: 'sub' },
+    { key: 'cost', label: 'Себестоимость проданного', amount: -oz.cost, kind: 'group' },
+    { key: 'pre', label: 'Прибыль (до налога)', amount: oz.pre, kind: 'sub' },
+    { key: 'tax', label: oz.taxLabel, amount: -oz.tax, kind: 'group' },
+    { key: 'net', label: 'Чистая прибыль', amount: oz.net, kind: 'total' },
+  ] : [];
+  const allKeys = ozRows.filter((r) => r.lines?.length).map((r) => r.key);
 
   const daily = data.daily.map(derive);
   const rows = data.buckets.map(derive);
@@ -78,31 +75,33 @@ export default function Summary({ api, from, to, basis, scheme }: { api: Analyti
         </div>
         <div className="grid lg:grid-cols-[1fr_300px] gap-6 mt-5">
           <div>
-            <div className="flex items-baseline justify-between mb-2"><h3 className="text-sm font-semibold">Куда уходят деньги</h3><span className="text-xs text-slate-500">% от выручки по цене продажи</span></div>
-            <div className="space-y-1.5">{wf.map(([l, v, t, kind]) => {
-              const subs = kind && Math.abs(v) >= 0.5 ? subRows(kind, kind === 'rev' ? 1 : -1) : []; // расходы — с минусом, как строка
-              const can = subs.length > 0, isOpen = can && open.has(l);
+            <div className="flex items-baseline justify-between gap-3 mb-2"><h3 className="text-sm font-semibold">Куда уходят деньги</h3>
+              <span className="flex items-center gap-3 text-xs text-slate-500">
+                <button type="button" className="hover:text-slate-900 underline decoration-dotted" onClick={() => setOpen(open.size ? new Set() : new Set(allKeys))}>{open.size ? 'Свернуть все' : 'Раскрыть все'}</button>
+                <span>% от выручки за вычетом возвратов</span></span></div>
+            <div className="rounded-lg border border-slate-200 overflow-hidden">{ozRows.map((r) => {
+              const lines = r.lines ?? []; const can = lines.length > 0; const isOpen = can && open.has(r.key);
               return (
-                <Fragment key={l}>
-                  <div className={clsx('grid grid-cols-[minmax(160px,230px)_1fr_120px_56px] items-center gap-3 text-sm', t && 'font-semibold')}>
-                    {can ? <button type="button" onClick={() => toggle(l)} aria-expanded={isOpen} className="text-left flex items-center gap-1.5 hover:text-brand-700">
-                      <span className={clsx('inline-block w-3 text-slate-400 transition-transform', isOpen && 'rotate-90')}>▸</span>{l}<span className="text-[11px] font-normal text-slate-400">{subs.length}</span></button>
-                      : <span className="pl-[18px]">{l}</span>}
-                    <div className="h-3.5 bg-slate-100 rounded"><div className={clsx('h-3.5 rounded', t === 'total' ? (v < 0 ? 'bg-red-500' : 'bg-brand-600') : t ? 'bg-slate-300' : 'bg-red-200')} style={{ width: `${Math.min(100, Math.abs(v) / (M.rev || 1) * 100)}%` }} /></div>
-                    <span className={clsx('font-mono tabular-nums text-right', v < 0 && 'text-red-700')}>{rub(v)}</span><span className="font-mono tabular-nums text-right text-slate-400">{pc(v / (M.rev || 1))}</span>
+                <Fragment key={r.key}>
+                  <div className={clsx('grid grid-cols-[minmax(0,1fr)_minmax(60px,160px)_118px_64px] items-center gap-3 px-3 text-sm border-t border-slate-100 first:border-t-0',
+                    r.kind === 'sub' && 'bg-slate-50 font-semibold py-2', r.kind === 'total' && 'bg-brand-50/60 font-semibold py-2.5', r.kind === 'group' && 'py-1.5')}>
+                    {can ? <button type="button" onClick={() => toggle(r.key)} aria-expanded={isOpen} className="text-left flex items-center gap-1.5 hover:text-brand-700 min-w-0">
+                      <span className={clsx('inline-block w-3 shrink-0 text-slate-400 transition-transform', isOpen && 'rotate-90')}>▸</span><span className="truncate" title={r.label}>{r.label}</span></button>
+                      : <span className={clsx('min-w-0 truncate', r.kind === 'group' && 'pl-[18px]')} title={r.label}>{r.label}</span>}
+                    <div className="h-2.5 bg-slate-100 rounded"><div className={clsx('h-2.5 rounded', r.kind === 'total' ? (r.amount < 0 ? 'bg-red-500' : 'bg-brand-600') : r.kind === 'sub' ? 'bg-slate-300' : r.amount < 0 ? 'bg-red-200' : 'bg-slate-300')} style={{ width: `${Math.min(100, Math.abs(r.amount) / base * 100)}%` }} /></div>
+                    <span className={clsx('font-mono tabular-nums text-right', r.amount < 0 && 'text-red-700')}>{rub(r.amount)}</span>
+                    <span className="font-mono tabular-nums text-right text-slate-400">{pc(r.amount / base)}</span>
                   </div>
-                  {isOpen && <div className="ml-[18px] pl-3 border-l-2 border-slate-200 space-y-1 pb-1">
-                    {subs.map(([k, name, sv, note]) => (
-                      <div key={k} className="grid grid-cols-[minmax(142px,212px)_1fr_120px_56px] items-center gap-3 text-[13px]">
-                        <div className="min-w-0"><div className="truncate" title={name}>{name}</div>{note && <div className="text-[11px] text-slate-500 truncate" title={note}>{note}</div>}</div>
-                        <div className="h-2.5 bg-slate-50 rounded"><div className={clsx('h-2.5 rounded', sv < 0 ? 'bg-red-200/80' : 'bg-slate-300/80')} style={{ width: `${Math.min(100, Math.abs(sv) / (M.rev || 1) * 100)}%` }} /></div>
-                        <span className={clsx('font-mono tabular-nums text-right', sv < 0 && 'text-red-700')}>{rub(sv)}</span>
-                        <span className="font-mono tabular-nums text-right text-slate-400" title="доля в строке">{pc(v ? sv / v : null, 0)}</span>
-                      </div>))}
-                    {kind === 'campaigns' && Math.abs(subs.reduce((a, x) => a + x[2], 0) - v) > 1 && <p className="text-[11px] text-slate-500">Сумма по кампаниям без учёта схемы FBO/FBS — строка выше считает долю выбранной схемы.</p>}
-                  </div>}
+                  {isOpen && lines.map((l) => (
+                    <div key={l.key} className="grid grid-cols-[minmax(0,1fr)_minmax(60px,160px)_118px_64px] items-center gap-3 px-3 py-1 text-[13px] text-slate-600">
+                      <div className="pl-[30px] min-w-0"><div className="truncate" title={l.label}>{l.label}</div>{l.note && <div className="text-[11px] text-slate-400 truncate">{l.note}</div>}</div>
+                      <div />
+                      <span className={clsx('font-mono tabular-nums text-right', l.amount < 0 && 'text-red-700/80')}>{rub(l.amount)}</span>
+                      <span className="font-mono tabular-nums text-right text-slate-400">{pc(l.amount / base)}</span>
+                    </div>))}
                 </Fragment>);
             })}</div>
+            {basis === 'orders' && <p className="text-xs text-slate-500 mt-2">По заказам статьи Ozon по товару — оценка по начислениям за 28 дней; детализация как в отчёте Ozon — в режиме «По начислениям».</p>}
             {basis === 'accr' && M.bonus > 0 && <p className="text-xs text-slate-500 mt-2">В «К выплате» учтена компенсация скидки Ozon {rub(M.bonus)} — с 01.12 Ozon начисляет её отдельно от продажи.</p>}
           </div>
           <div className="space-y-4">
