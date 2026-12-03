@@ -257,7 +257,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       daily: bucketize(c, days, q.basis, 'day', all, true).map(pack),
       buckets: bucketize(c, days, q.basis, q.gran, all, true).map(pack),
       shopFees: shopFeeList(c, m0, mEnd),
-      sync: sync.status(), perf: !!host.perfReport,
+      sync: sync.status(), perf: !!host.perfReport, marginCfg: c.s.margin, // база маржи — для подсказки «как считается»
     };
   }
   function mergeBuckets(c: Ctx, list: Bucket[]): Bucket {

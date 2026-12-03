@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, ReactNode, useEffect, useId, useState } from 'react';
 import clsx from 'clsx';
 import type { AnalyticsApi, Basis, Scheme } from './api';
 import { HeatTable, SHOP_METRICS, derive } from './heat';
@@ -29,13 +29,13 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
     const x = (norm[0] - norm[1]) / Math.abs(norm[1]);
     return { t: `${x >= 0 ? '+' : '−'}${Math.round(Math.abs(x) * 100)}%`, good: up === 0 ? null : (x > 0) === (up > 0) };
   };
-  const tiles: [string, string, string, 1 | -1 | 0, string][] = [
+  const tiles: [string, string, string, 1 | -1 | 0, ReactNode][] = [
     ['Заказы', 'orders', fmt(M.orders), 1, `органика ${pc(M.orgShare, 0)}`],
     ['Выручка', 'rev', kr(M.rev), 1, `${fmt(M.units)} шт ${basis === 'accr' ? 'начислено' : 'выкуп (прогноз)'}`],
     ['К выплате от Ozon', 'payout', kr(M.payout), 1, `${pc(M.payout / M.rev, 0)} от выручки`],
     ['Реклама', 'ads', kr(M.ads), -1, `ДРР ${pc(M.drr)}`],
     ['Налоги', 'tax', kr(M.tax), 0, `с оплаты покупателей ${kr(M.taxBase)}`],
-    ['Чистая прибыль', 'net', kr(M.net), 1, `маржа ${pc(M.margin)}`],
+    ['Чистая прибыль', 'net', kr(M.net), 1, <>маржа <MarginHint m={M} cfg={data.marginCfg} /> {pc(M.margin)}</>],
   ];
   // «Куда уходят деньги» — группы статей как в отчёте Ozon (сервер: month.ozon)
   const oz = data.month.ozon;
@@ -144,5 +144,39 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
       </section>
       <p className="text-[11px] text-slate-500">Период таблицы и графика: {dm(from)}–{dm(to)}. {basis === 'orders' ? 'По заказам — прогноз: заказы × выкуп × затраты на 1 шт по начислениям последних 28 дней.' : 'По начислениям — факт Ozon по дате начисления (доставка ≈ через 3 дня после заказа).'} Реклама — по дате расхода.</p>
     </div>
+  );
+}
+
+// «Маржа (?)»: при наведении или фокусе — расчёт построчно, от выручки до прибыли и базы маржи из настроек
+function MarginHint({ m, cfg }: { m: any; cfg?: { mode: 'roi' | 'price' | 'payout'; afterTax: boolean } }) {
+  const id = useId();
+  const mode = cfg?.mode ?? 'roi', afterTax = cfg?.afterTax ?? true;
+  const profit = afterTax ? m.net : m.pre;
+  const base = mode === 'price' ? m.rev : mode === 'payout' ? m.payout : m.cost;
+  const baseL = mode === 'price' ? 'выручка' : mode === 'payout' ? 'к выплате от Ozon' : 'себестоимость';
+  const L: [string, number, 'line' | 'sum' | 'total'][] = [
+    ['Выручка', m.rev, 'line'], ['Комиссия Ozon', -m.comm, 'line'], ['Логистика и доставка', -m.logi, 'line'], ['Эквайринг', -m.acq, 'line'], ['Сборы Ozon по товарам', -m.fees, 'line'], ['Возвраты и невыкупы', -m.ret, 'line'],
+    ['= К выплате от Ozon', m.payout, 'sum'], ['Подписки и расходы магазина', -m.shop, 'line'], ['Себестоимость', -m.cost, 'line'],
+    ['= Прибыль до рекламы', m.gross, 'sum'], [`Реклама${m.adsClick || m.adsOrder || m.adsAll ? ` (клики ${rub(m.adsClick)}, за заказ ${rub(m.adsOrder + m.adsAll)})` : ''}`, -m.ads, 'line'],
+    ['= Прибыль до налога', m.pre, 'sum'], ['Налог', -m.tax, 'line'], ['= Чистая прибыль', m.net, 'total'],
+  ];
+  return (
+    <span className="relative inline-flex group align-middle">
+      <button type="button" aria-describedby={id} aria-label="Как считается маржа"
+        className="w-4 h-4 rounded-full border border-slate-300 text-[10px] leading-none text-slate-500 hover:border-brand-500 hover:text-brand-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40">?</button>
+      <span id={id} role="tooltip"
+        className="invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 transition-opacity duration-150 absolute right-0 top-[calc(100%+6px)] z-40 w-[380px] max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-lg shadow-lg p-3 text-left text-[12.5px] text-slate-700 font-sans normal-case">
+        <span className="block font-semibold text-slate-900 mb-1.5">Как считается маржа</span>
+        {L.filter(([, v, k]) => k !== 'line' || Math.abs(v) >= 0.5).map(([l, v, k]) => (
+          <span key={l} className={clsx('flex justify-between gap-3 py-[2px]', k !== 'line' && 'border-t border-slate-100 mt-0.5 pt-1 font-semibold', k === 'total' && 'text-slate-900')}>
+            <span className={clsx(k === 'line' && 'pl-3 text-slate-600')}>{k === 'line' && v < 0 ? '− ' : ''}{l}</span>
+            <span className={clsx('font-mono whitespace-nowrap', v < 0 && 'text-red-700')}>{rub(k === 'line' ? Math.abs(v) : v)}</span></span>))}
+        <span className="block mt-2 pt-2 border-t-2 border-slate-200">
+          <span className="flex justify-between gap-3 font-semibold text-slate-900"><span>Маржа = {afterTax ? 'чистая прибыль' : 'прибыль до налога'} ÷ {baseL}</span><span className="font-mono">{pc(base > 0 ? profit / base : null)}</span></span>
+          <span className="flex justify-between gap-3 text-slate-500 font-mono text-[12px]"><span>{rub(profit)} ÷ {rub(base)}</span></span>
+          <span className="block text-[11.5px] text-slate-500 mt-1.5">Для сравнения: от выручки {pc(m.rev > 0 ? profit / m.rev : null)}, от себестоимости {pc(m.cost > 0 ? profit / m.cost : null)}. База маржи меняется в Настройках.</span>
+        </span>
+      </span>
+    </span>
   );
 }
