@@ -616,9 +616,13 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const withOrders = new Set(built.map((x) => `${x.sku}|${x.day}`));
     let lost = 0; for (const f of c.raw.funnel) if (f.date >= q.from && f.date <= q.to && f.spendClick && !withOrders.has(`${f.sku}|${f.date}`)) lost += f.spendClick;
     if (lost) addShop('clicksNoOrders', 'Клики в дни без заказов товара', -lost);
+    // компактно: за месяц у большого магазина — десятки тысяч строк; товары — справочником, колонки — массивом
+    const skus: Record<string, { name: string; offer: string | null }> = {};
+    for (const r of built) skus[r.sku] ??= { name: r.name, offer: r.offer };
     return {
-      from: q.from, to: q.to,
-      rows: built.map(({ L, lines, ...r }) => r),
+      from: q.from, to: q.to, skus,
+      rows: built.map((r) => ({ p: r.posting, o: r.orderNo, s: r.sku, d: r.day, sc: r.scheme, oc: r.outcome, q: r.qty, pr: r.price, rf: r.ref, a: r.actions[0] ?? null,
+        c: OCOLS.map((k) => Math.round(r.col[k] * 100) / 100), pf: r.profit, e: r.est ? 1 : 0, src: [r.src.cpo ? 1 : 0, r.src.ad, r.src.all], r: r.reasons })),
       shop: [...shop].map(([key, x]) => ({ key, label: x.label, amount: round(x.amount, 2) })).filter((x) => Math.abs(x.amount) >= 0.5).sort((a, b) => a.amount - b.amount),
       sync: sync.status(),
     };

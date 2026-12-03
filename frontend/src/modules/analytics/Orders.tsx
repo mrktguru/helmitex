@@ -31,6 +31,11 @@ const Chev = ({ dir = 'right' }: { dir?: 'right' | 'left' }) => (
 const Cross = () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>;
 const Search = () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>;
 
+// строка ленты приходит компактной (см. service.orders) — разворачиваем в привычный вид
+const expand = (x: any, skus: Record<string, { name: string; offer: string | null }>) => ({
+  posting: x.p, orderNo: x.o, sku: x.s, name: skus[x.s]?.name ?? x.s, offer: skus[x.s]?.offer ?? null, day: x.d, scheme: x.sc, outcome: x.oc, qty: x.q, price: x.pr, ref: x.rf,
+  actions: x.a ? [x.a] : [], col: Object.fromEntries(COLS.map((c, i) => [c.k, x.c[i]])), profit: x.pf, est: !!x.e, src: { cpo: !!x.src[0], ad: x.src[1], all: x.src[2] }, reasons: x.r,
+});
 const sgn = (v: number | null | undefined) => (v != null && v > 0.5 ? '+' : '') + rub(v);
 const ctl = 'h-8 border border-slate-300 rounded-lg bg-white text-sm px-2.5 focus:outline-none focus:ring-2 focus:ring-brand-500/40 focus:border-brand-500';
 const seg = 'inline-flex bg-slate-100 rounded-lg p-0.5 max-w-full overflow-x-auto';
@@ -56,7 +61,7 @@ export default function Orders({ api, from, to, scheme }: { api: AnalyticsApi; f
 
   useEffect(() => {
     let live = true; setBusy(true); setErr('');
-    api.orders({ from, to }).then((d: any) => live && setData(d)).catch((e: any) => live && setErr(e.message)).finally(() => live && setBusy(false));
+    api.orders({ from, to }).then((d: any) => live && setData({ ...d, rows: d.rows.map((x: any) => expand(x, d.skus)) })).catch((e: any) => live && setErr(e.message)).finally(() => live && setBusy(false));
     return () => { live = false; };
   }, [from, to]);
 
