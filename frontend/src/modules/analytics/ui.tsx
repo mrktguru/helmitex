@@ -23,8 +23,11 @@ export const C = { ad: '#0A9A8E', org: '#EB6834', pos: '#15803D', neg: '#DC2626'
 // Период: «с — по» одним полем и быстрый выбор — вчера, 7 и 30 дней, текущий и прошлый месяц (Сводка, Заказы)
 const monthEnd = (m0: string) => addDays(iso(new Date(Date.UTC(+m0.slice(0, 4), +m0.slice(5, 7), 1))), -1);
 export function PeriodPicker({ from, to, onChange, sm }: { from: string; to: string; onChange: (from: string, to: string) => void; sm?: boolean }) {
-  const today = todayMsk(), yest = addDays(today, -1), m0 = today.slice(0, 8) + '01', pm0 = addDays(m0, -1).slice(0, 8) + '01';
-  const presets: [string, string, string][] = [['Вчера', yest, yest], ['7 дней', addDays(yest, -6), yest], ['30 дней', addDays(yest, -29), yest], [MONF[+m0.slice(5, 7) - 1], m0, today], [MONF[+pm0.slice(5, 7) - 1], pm0, monthEnd(pm0)]];
+  const today = todayMsk(), yest = addDays(today, -1);
+  // текущий месяц и три прошлых — данные Ozon хранятся на сервере, загрузка — за 120 дней
+  const months: [string, string, string][] = [];
+  for (let i = 0, m = today.slice(0, 8) + '01'; i < 4; i++, m = addDays(m, -1).slice(0, 8) + '01') months.push([MONF[+m.slice(5, 7) - 1], m, i === 0 ? today : monthEnd(m)]);
+  const presets: [string, string, string][] = [['Вчера', yest, yest], ['7 дней', addDays(yest, -6), yest], ['30 дней', addDays(yest, -29), yest], ...months];
   return (
     <>
       <div className={clsx('border border-slate-300 rounded-lg bg-white flex items-center gap-1 px-2 text-sm focus-within:ring-2 focus-within:ring-brand-500/40 focus-within:border-brand-500', sm ? 'h-8' : 'h-9')}>

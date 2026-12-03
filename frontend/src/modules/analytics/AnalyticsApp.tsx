@@ -33,19 +33,22 @@ export default function AnalyticsApp({ api, title = 'Аналитика' }: { ap
   return (
     <PremiumContext.Provider value={premium}>
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-        <h1 className="text-xl sm:text-2xl font-bold tracking-tight">{tab === 'set' ? 'Настройки аналитики' : title}</h1>
-        {tab !== 'set' && <div role="tablist" className="flex gap-1 overflow-x-auto">
-          {([['sum', 'Сводка'], ['sku', 'Артикулы'], ['orders', 'Заказы'], ['card', 'Карточка артикула']] as [Tab, string][]).map(([k, l]) => (
-            <button key={k} role="tab" aria-selected={tab === k} onClick={() => set({ tab: k, sku: k === 'card' ? sku ?? products[0]?.sku ?? null : sku })}
-              className={clsx('px-3 h-10 text-sm border-b-2 whitespace-nowrap transition-colors', tab === k ? 'border-brand-600 text-slate-900 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800')}>{l}</button>
-          ))}
-        </div>}
-        <div className="ml-auto">{tab === 'set'
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">{tab === 'set' ? 'Настройки аналитики' : title}</h1>
+          <p className="text-sm text-slate-500 mt-1">Юнит-экономика Ozon по живым данным: начисления, заказы, реклама, себестоимость и налоги.{syncing ? ' Догружаю данные Ozon…' : ''}{status && !status.perf ? ' Нет Performance API — «оплата за заказ» по товарам не загружается.' : ''}</p>
+        </div>
+        {tab === 'set'
           ? <button className={btnS} onClick={() => set({ tab: p.get('back') ?? 'sum', back: null })}>← К отчётам</button>
-          : <button className={btnS} onClick={() => set({ tab: 'set', back: tab })}>⚙ Настройки</button>}</div>
-        <p className="w-full text-sm text-slate-500 -mt-1">Юнит-экономика Ozon по живым данным: начисления, заказы, реклама, себестоимость и налоги.{syncing ? ' Догружаю данные Ozon…' : ''}{status && !status.perf ? ' Нет Performance API — «оплата за заказ» по товарам не загружается.' : ''}</p>
+          : <button className={btnS} onClick={() => set({ tab: 'set', back: tab })}>⚙ Настройки</button>}
       </div>
+      {/* меню — сразу под заголовком; переключатели схемы и периода — внутри блоков Сводки и Заказов */}
+      {tab !== 'set' && <div role="tablist" className="flex gap-1 border-b border-slate-200 overflow-x-auto">
+        {([['sum', 'Сводка'], ['sku', 'Артикулы'], ['orders', 'Заказы'], ['card', 'Карточка артикула']] as [Tab, string][]).map(([k, l]) => (
+          <button key={k} role="tab" aria-selected={tab === k} onClick={() => set({ tab: k, sku: k === 'card' ? sku ?? products[0]?.sku ?? null : sku })}
+            className={clsx('px-4 h-10 text-sm -mb-px border-b-2 whitespace-nowrap transition-colors', tab === k ? 'border-brand-600 text-slate-900 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800')}>{l}</button>
+        ))}
+      </div>}
 
       {/* Артикулы и Карточка — общие переключатели; Сводка и Заказы держат их внутри своего блока */}
       {(tab === 'sku' || tab === 'card') && <div className="flex flex-wrap items-center gap-3">
