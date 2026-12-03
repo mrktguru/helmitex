@@ -326,8 +326,8 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       add('fines', 'fees', 'Сборы по товару (оценка)', -M.fees);
     }
     // реклама — из статистики Performance, как во всех расчётах модуля
-    add('ads', 'click', 'Оплата за клик', -M.adsClick); add('ads', 'cpo', 'Оплата за заказ', -M.adsOrder);
-    for (const x of c.cpoAll) { const v = days.reduce((a, d) => a + (c.raw.cpo.get(d)?.[x.id] ?? 0), 0); add('ads', 'cpoAll:' + x.id, `Оплата за заказ — ${x.title}`, -v, 'по товарам Ozon не делит'); }
+    add('ads', 'click', 'Оплата за клик', -M.adsClick); add('ads', 'cpo', 'Оплата за заказ: выбранные товары', -M.adsOrder);
+    for (const x of c.cpoAll) { const v = days.reduce((a, d) => a + (c.raw.cpo.get(d)?.[x.id] ?? 0), 0); add('ads', 'cpoAll:' + x.id, /оплат[аы] за заказ/i.test(x.title) ? x.title.replace(' - ', ' — ') : `Оплата за заказ — ${x.title}`, -v, 'по товарам Ozon не делит'); }
     add('ads', 'cpo-rest', 'Оплата за заказ — прочее', -(M.adsAll - c.cpoAll.reduce((a, x) => a + days.reduce((s, d) => s + (c.raw.cpo.get(d)?.[x.id] ?? 0), 0), 0)));
     // расходы магазина: фактом за день; подписки — на 30 дней
     let shop = 0;
