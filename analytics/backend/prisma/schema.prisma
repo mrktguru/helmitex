@@ -172,6 +172,7 @@ model UeOrder {
   clusterTo   String?
   warehouse   String?
   shipLate    Boolean  @default(false) // FBS: отгружен позже срока
+  cancel      String? // отмена: причина · кто отменил (невыкуп у FBO приходит отменой)
   updatedAt   DateTime @updatedAt
 
   @@id([posting, sku])

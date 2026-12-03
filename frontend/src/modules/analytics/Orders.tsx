@@ -257,8 +257,8 @@ function Drawer({ api, row, onClose, onStep }: { api: AnalyticsApi; row: any; on
 function WhyList({ r }: { r: any }) {
   const T: Record<string, (x: any) => string> = {
     ret: () => `Покупатель вернул товар: выручка и комиссия сторнированы, а логистика и обработка возврата остались — ${rub(r.profit)}.`,
-    nopick: () => `Покупатель не забрал заказ: выручки нет, а логистика туда и обратно начислена — ${rub(r.profit)}.`,
-    cancel: () => `Заказ отменён, но Ozon успел начислить ${rub(r.profit)}.`,
+    nopick: () => `Покупатель не забрал заказ: выручки нет, а логистика туда и обратно начислена — ${rub(r.profit)}.${r.cancel ? ` Ozon: ${r.cancel}.` : ''}`,
+    cancel: () => `Заказ отменён после отгрузки${r.cancel ? ` (${r.cancel})` : ''}: выручки нет, а Ozon начислил ${rub(r.profit)}.`,
     promo: (x) => `Продано в акции «${r.actions[0]}» по ${rub(r.price)} вместо обычных ${rub(r.ref)}. До прибыли не дошло около ${rub(-x.v)} — часть скидки съели бы комиссия и налог.`,
     fine: () => `Ozon начислил штраф ${rub(r.col.fine)} по этому отправлению. Без него заказ дал бы ${sgn(r.profit - r.col.fine)}.`,
     ads: () => `До рекламы заказ заработал ${rub(r.profit - r.col.ads)}, а на него пришлось ${rub(-r.col.ads)} рекламы${r.src.cpo ? '' : ' (клики — оценка)'}.`,

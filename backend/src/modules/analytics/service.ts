@@ -524,7 +524,9 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       const g = (f: string) => F[f] ?? 0;
       const hasSale = Math.abs(g('seller')) > 0.5, hasRet = Math.abs(g('ret:seller')) > 0.5;
       const hasSvc = own.some((l) => l.field.startsWith('svc:'));
-      const outcome = hasSale && hasRet ? 'return' : hasSale ? 'done' : hasSvc ? (o.status === 'cancelled' ? 'cancel' : 'nopick') : o.status === 'cancelled' ? 'cancel' : 'wait';
+      // без продажи, но с логистикой: невыкуп (у FBO приходит отменой) или отмена после отгрузки — по причине отмены
+      const byBuyer = /покупател|клиент|customer|client|не забрал|невыкуп|not.?picked/i.test(o.cancel ?? '');
+      const outcome = hasSale && hasRet ? 'return' : hasSale ? 'done' : hasSvc ? (o.status === 'cancelled' && o.cancel && !byBuyer ? 'cancel' : 'nopick') : o.status === 'cancelled' ? 'cancel' : 'wait';
       if (outcome === 'cancel' && !own.length && !ofOrder.length) continue; // отмена без начислений — не заказ
       const u = c.um.get(o.sku);
       const est = outcome === 'wait';
@@ -572,9 +574,10 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       if (col.fine < -0.5) R.push({ k: 'fine', t: `штраф ${rub0(col.fine)}`, v: col.fine });
       const acts = (o.actions as string[]).filter(isSellerAction);
       const ref = refPrice.get(o.sku);
-      if (acts.length && ref && o.price < ref - 0.5 && outcome !== 'nopick' && outcome !== 'cancel') {
+      if (acts.length && ref && o.price < ref * 0.97 && outcome !== 'nopick' && outcome !== 'cancel') {
         const disc = (ref - o.price) * o.qty; const keep = 1 - (u?.commRate ?? 0.5) - (u?.acqRate ?? 0) - (t.mode === 'usn6' ? t.rate / 100 * (u?.buyerRate ?? 1) : 0);
-        R.push({ k: 'promo', t: `${acts[0]} −${Math.round((1 - o.price / ref) * 100)}%`, v: round(-disc * keep, 2) });
+        const short = (acts[0].match(/[«"“]([^»"”]+)[»"”]/)?.[1] ?? acts[0].replace(/^Акция селлеров\s*/i, '')).replace(/\s*Россия.*$/, '').trim();
+        R.push({ k: 'promo', t: `${short.length > 34 ? short.slice(0, 33) + '…' : short} −${Math.round((1 - o.price / ref) * 100)}%`, v: round(-disc * keep, 2) });
       }
       const before = profit - col.ads;
       if (col.ads < -0.5 && before > 0 && -col.ads > before) R.push({ k: 'ads', t: 'реклама > прибыли', v: round(col.ads + before, 2) });
@@ -583,7 +586,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       built.push({
         posting: o.posting, orderNo: o.orderNo, sku: o.sku, name: p?.name ?? o.sku, offer: p?.offerId ?? null, image: p?.image ?? null,
         day, at: o.at.toISOString(), scheme: o.scheme, status: o.status, outcome, qty: o.qty, price: o.price, ref: ref ?? null, actions: acts,
-        clusterFrom: o.clusterFrom, clusterTo: o.clusterTo, warehouse: o.warehouse,
+        clusterFrom: o.clusterFrom, clusterTo: o.clusterTo, warehouse: o.warehouse, cancel: o.cancel,
         src: { cpo: !!cp, ad: f ? Math.min(f.adOrders, n) : 0, all: n }, col, profit, est, reasons: R,
         L, lines: only ? own.concat(ofOrder).map((l) => ({ date: ymd(l.date), field: l.field, amount: l.amount })) : undefined,
       });
@@ -604,7 +607,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const addShop = (key: string, label: string, v: number) => { const x = shop.get(key) ?? { label, amount: 0 }; x.amount += v; shop.set(key, x); };
     for (const l of nonItem) {
       if (linked.has(l.unit)) continue;
-      if (l.field === 'shop:41') continue; // клики — по заказам (оценка)
+      if (l.field === 'shop:41' || !l.field.startsWith('shop:')) continue; // клики — по заказам (оценка); cpo:<кампания> — служебные строки
       if (l.field === 'shop:54' && !cpoAll.has(l.unit)) continue; // оплата за заказ «выбранные товары» — точно по заказам
       const cat = store.feeType(c.s, l.field).cat; if (cat === 'ignore') continue;
       addShop(l.field === 'shop:54' ? 'cpoAll' : l.field, l.field === 'shop:54' ? 'Оплата за заказ — все товары' : store.feeType(c.s, l.field).label.replace(/\s*\(тип \d+\)$/, ''), l.amount);

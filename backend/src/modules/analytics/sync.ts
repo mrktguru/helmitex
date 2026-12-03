@@ -170,6 +170,7 @@ export function createSync(host: AnalyticsHost) {
                 price: num(fp.price) || num(pr.price), actions: (fp.actions ?? []) as string[],
                 clusterFrom: fin.cluster_from || null, clusterTo: fin.cluster_to || null,
                 warehouse: p.analytics_data?.warehouse_name ?? p.analytics_data?.warehouse ?? p.delivery_method?.warehouse ?? null, shipLate: false,
+                cancel: p.cancellation && (p.cancellation.cancel_reason || p.cancellation.cancellation_initiator) ? [p.cancellation.cancel_reason, p.cancellation.cancellation_initiator].filter(Boolean).join(' · ') : null,
               });
             }
           }
