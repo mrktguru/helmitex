@@ -1,6 +1,6 @@
 // Расчёты для экранов: сводка магазина, таблица артикулов (на 1 шт), карточка артикула.
 import type { AnalyticsHost, FunnelDay } from './types';
-import { Money, Result, UnitModel, addMoney, elasticity, finish, maxAds, minPrice, taxFor, unitAt, zeroMoney } from './economics';
+import { Money, Result, UnitModel, addMoney, elasticity, finish, maxAds, minPrice, taxFor, taxOf, unitAt, zeroMoney } from './economics';
 import { Settings, Store } from './store';
 import { DAY, Sync, addDays, dateRange, dt, todayMsk, ymd } from './sync';
 import { Catalog, PriceInfo } from './catalog';
@@ -476,7 +476,174 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     };
   }
 
-  return { summary, skus, card };
+  // ───────── Лента заказов: прибыль каждого отправления и почему ─────────
+  // Начисления — по номеру отправления (продажа, логистика, штрафы) и заказа (эквайринг). «Оплата за заказ» — точно по заказу.
+  // Клики Ozon по заказам не раскладывает: расход кампании за день по товару делится на все заказы товара этого дня (оценка).
+  type OLine = { col: OCol; label: string; v: number; note?: string };
+  type OCol = 'rev' | 'ret' | 'comm' | 'logi' | 'rlogi' | 'partner' | 'fine' | 'ads' | 'tax' | 'cost';
+  const OCOLS: OCol[] = ['rev', 'ret', 'comm', 'logi', 'rlogi', 'partner', 'fine', 'ads', 'tax', 'cost'];
+  // акции продавца — без системных скидок Ozon
+  const isSellerAction = (a: string) => !/^Системная|за сч[её]т Озон|за сч[её]т Ozon|Округление|Товарная скидка на доставку|Сквозная/i.test(a);
+  const chunk = <T,>(a: T[], n: number) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
+
+  async function ordersData(from: string, to: string, only?: string) {
+    const db = host.prisma;
+    const c = await context(from, to, 'all');
+    if (!(await db.ueSyncDay.count({ where: { kind: 'orders', date: { gte: dt(from), lte: dt(to) } } }))) await sync.syncOrders(from, to).catch((e) => console.warn('[analytics] orders', (e as Error).message));
+    const ord = await db.ueOrder.findMany({ where: only ? { posting: only } : { day: { gte: dt(from), lte: dt(to) } } });
+    const units = [...new Set(ord.flatMap((o) => [o.posting, o.orderNo]))];
+    const lines = (await Promise.all(chunk(units, 5000).map((u) => db.ueAccLine.findMany({ where: { unit: { in: u } } })))).flat();
+    const orderNos = [...new Set(ord.map((o) => o.orderNo))];
+    const cpo = (await Promise.all(chunk(orderNos, 5000).map((u) => db.ueCpoOrder.findMany({ where: { orderNo: { in: u } } })))).flat();
+    const byUnit = new Map<string, typeof lines>(); for (const l of lines) { const a = byUnit.get(l.unit) ?? []; a.push(l); byUnit.set(l.unit, a); }
+    const cpoBy = new Map(cpo.map((x) => [`${x.orderNo}|${x.sku}`, x]));
+    // заказы товара за день (без отменённых) — на них делится расход на клики
+    // для одного отправления: заказы за 30 дней до него — для опорной цены и числа заказов дня
+    const all = only ? await db.ueOrder.findMany({ where: { day: { gte: dt(addDays(from, -30)), lte: dt(to) } } }) : ord;
+    const cnt = new Map<string, number>(); for (const o of all) if (o.status !== 'cancelled') { const k = `${o.sku}|${ymd(o.day)}`; cnt.set(k, (cnt.get(k) ?? 0) + 1); }
+    const fun = new Map(c.raw.funnel.map((f) => [`${f.sku}|${f.date}`, f]));
+    const names = new Map(c.products.map((p) => [p.sku, p]));
+    const t = taxFor(c.s.tax, to);
+    const name = (key: string) => store.feeType(c.s, key).label.replace(/\s*\(тип \d+\)$/, '');
+    const code = (key: string) => store.feeType(c.s, key).code ?? '';
+    const isPartner = (key: string) => /партн/i.test(name(key)) || /Agent|Reinvoice|PickUpPoint|Partner/.test(code(key)) || key.endsWith(':29');
+    const isReturn = (key: string) => /ReturnFlow|Backward|PartialReturn|PreparingToReturn|ReturnStorage/.test(code(key));
+    // опорная цена товара — медиана цен без акций продавца: от неё считается скидка в акции
+    const refPrice = new Map<string, number>();
+    for (const sku of new Set(all.map((o) => o.sku))) {
+      const ps = all.filter((o) => o.sku === sku && !(o.actions as string[]).some(isSellerAction)).map((o) => o.price).sort((a, b) => a - b);
+      if (ps.length) refPrice.set(sku, ps[Math.floor(ps.length / 2)]);
+    }
+    const built = [];
+    for (const o of ord) {
+      const L: OLine[] = []; const add = (col: OCol, label: string, v: number, note?: string) => { if (Math.abs(v) >= 0.005) L.push({ col, label, v: round(v, 2), note }); };
+      const own = (byUnit.get(o.posting) ?? []).filter((l) => l.sku === o.sku || l.sku === '');
+      const ofOrder = (byUnit.get(o.orderNo) ?? []).filter((l) => l.sku === o.sku);
+      const F: Record<string, number> = {}; let qtySold = 0, qtyRet = 0;
+      for (const l of own) { F[l.field] = (F[l.field] ?? 0) + l.amount; if (l.field === 'seller') qtySold += l.qty; if (l.field === 'ret:seller') qtyRet += l.qty; }
+      const g = (f: string) => F[f] ?? 0;
+      const hasSale = Math.abs(g('seller')) > 0.5, hasRet = Math.abs(g('ret:seller')) > 0.5;
+      const hasSvc = own.some((l) => l.field.startsWith('svc:'));
+      const outcome = hasSale && hasRet ? 'return' : hasSale ? 'done' : hasSvc ? (o.status === 'cancelled' ? 'cancel' : 'nopick') : o.status === 'cancelled' ? 'cancel' : 'wait';
+      if (outcome === 'cancel' && !own.length && !ofOrder.length) continue; // отмена без начислений — не заказ
+      const u = c.um.get(o.sku);
+      const est = outcome === 'wait';
+      if (est) {
+        // начислений ещё нет — прогноз по начислениям товара за 28 дней
+        const rev = o.price * o.qty;
+        add('rev', 'Цена продажи (прогноз)', rev, 'начислений ещё нет');
+        if (u) { add('comm', `Комиссия ≈ ${Math.round(u.commRate * 100)}%`, -rev * u.commRate); add('logi', 'Логистика (средняя по товару)', -u.logi * o.qty); add('partner', 'Эквайринг (оценка)', -rev * u.acqRate); if (u.fees) add('partner', 'Сборы по товару (средние)', -u.fees * o.qty); }
+      } else {
+        const sales = g('buyer') + g('bonus') + g('coinvest');
+        add('rev', 'Сумма реализации', g('buyer'), 'оплатил покупатель'); add('rev', 'Баллы за скидки', g('bonus'), 'доплата Ozon'); add('rev', 'Программы партнёров', g('coinvest'));
+        add('rev', 'Прочее (разница с ценой продавца)', g('seller') - sales);
+        const rsales = g('ret:buyer') + g('ret:bonus') + g('ret:coinvest');
+        add('ret', 'Возврат суммы реализации', g('ret:buyer')); add('ret', 'Баллы за скидки', g('ret:bonus')); add('ret', 'Программы партнёров', g('ret:coinvest'));
+        add('ret', 'Прочее', g('ret:seller') - rsales);
+        add('comm', 'Вознаграждение за продажу', g('commission')); add('comm', 'Возврат вознаграждения', g('ret:commission'));
+        add('comm', 'Компенсация скидки и прочее', (g('sale') + g('bonusExtra') - g('seller')) + (g('ret:sale') + g('ret:bonusExtra') - g('ret:seller')));
+        for (const [f, v] of Object.entries(F)) {
+          if (f.startsWith('svc:')) add(isPartner(f) ? 'partner' : isReturn(f) ? 'rlogi' : 'logi', name(f), v);
+          else if (f.startsWith('shop:')) add('fine', name(f), v);
+        }
+        for (const l of ofOrder) if (l.field.startsWith('item:')) { const cat = store.feeType(c.s, l.field).cat; if (cat !== 'ignore') add(cat === 'acq' || isPartner(l.field) ? 'partner' : 'fine', name(l.field), l.amount); }
+      }
+      // реклама
+      const cp = cpoBy.get(`${o.orderNo}|${o.sku}`);
+      if (cp) add('ads', 'Оплата за заказ', -cp.amount, 'точно по заказу');
+      const day = ymd(o.day); const f = fun.get(`${o.sku}|${day}`); const n = cnt.get(`${o.sku}|${day}`) ?? 0;
+      if (f?.spendClick && n && o.status !== 'cancelled') add('ads', 'Клики — оценка', -f.spendClick / n, `${rub0(f.spendClick)} за день по товару ÷ ${n} ${n === 1 ? 'заказ' : n < 5 ? 'заказа' : 'заказов'}`);
+      // налог и себестоимость
+      const base = est ? o.price * o.qty * (u?.buyerRate ?? 1) : g('buyer') + g('ret:buyer');
+      const netQty = est ? o.qty : qtySold + qtyRet;
+      const costU = c.costAt(o.sku, day) ?? 0;
+      if (netQty > 0 && costU) add('cost', `Себестоимость ${netQty} × ${rub0(costU)}`, -costU * netQty);
+      const preTax = L.reduce((a, l) => a + l.v, 0);
+      const svcSum = -L.filter((l) => l.col !== 'rev' && l.col !== 'ret' && l.col !== 'cost').reduce((a, l) => a + l.v, 0);
+      if (base > 0) add('tax', t.mode === 'usn6' ? `Налог ${t.rate}% от оплаты покупателя ${rub0(base)}` : 'Налог по режиму из настроек', -taxOf(t, base, preTax, svcSum));
+      const col = Object.fromEntries(OCOLS.map((k) => [k, round(L.filter((l) => l.col === k).reduce((a, l) => a + l.v, 0), 2)])) as Record<OCol, number>;
+      const profit = round(L.reduce((a, l) => a + l.v, 0), 2);
+      // причины
+      const R: { k: string; t: string; v: number | null }[] = [];
+      if (est) R.push({ k: 'wait', t: 'ждёт начислений', v: null });
+      if (outcome === 'return') R.push({ k: 'ret', t: 'возврат', v: profit });
+      if (outcome === 'nopick') R.push({ k: 'nopick', t: 'невыкуп', v: profit });
+      if (outcome === 'cancel') R.push({ k: 'cancel', t: 'отмена', v: profit });
+      if (col.fine < -0.5) R.push({ k: 'fine', t: `штраф ${rub0(col.fine)}`, v: col.fine });
+      const acts = (o.actions as string[]).filter(isSellerAction);
+      const ref = refPrice.get(o.sku);
+      if (acts.length && ref && o.price < ref - 0.5 && outcome !== 'nopick' && outcome !== 'cancel') {
+        const disc = (ref - o.price) * o.qty; const keep = 1 - (u?.commRate ?? 0.5) - (u?.acqRate ?? 0) - (t.mode === 'usn6' ? t.rate / 100 * (u?.buyerRate ?? 1) : 0);
+        R.push({ k: 'promo', t: `${acts[0]} −${Math.round((1 - o.price / ref) * 100)}%`, v: round(-disc * keep, 2) });
+      }
+      const before = profit - col.ads;
+      if (col.ads < -0.5 && before > 0 && -col.ads > before) R.push({ k: 'ads', t: 'реклама > прибыли', v: round(col.ads + before, 2) });
+      if (o.clusterFrom && o.clusterTo && o.clusterFrom !== o.clusterTo && outcome !== 'cancel') R.push({ k: 'logi', t: 'дальняя логистика', v: null });
+      const p = names.get(o.sku);
+      built.push({
+        posting: o.posting, orderNo: o.orderNo, sku: o.sku, name: p?.name ?? o.sku, offer: p?.offerId ?? null, image: p?.image ?? null,
+        day, at: o.at.toISOString(), scheme: o.scheme, status: o.status, outcome, qty: o.qty, price: o.price, ref: ref ?? null, actions: acts,
+        clusterFrom: o.clusterFrom, clusterTo: o.clusterTo, warehouse: o.warehouse,
+        src: { cpo: !!cp, ad: f ? Math.min(f.adOrders, n) : 0, all: n }, col, profit, est, reasons: R,
+        L, lines: only ? own.concat(ofOrder).map((l) => ({ date: ymd(l.date), field: l.field, amount: l.amount })) : undefined,
+      });
+    }
+    built.sort((a, b) => (a.at < b.at ? 1 : -1));
+    return { c, built, ord };
+  }
+  const rub0 = (v: number) => `${Math.round(v).toLocaleString('ru-RU')} ₽`;
+
+  async function orders(q: { from: string; to: string }) {
+    const { c, built } = await ordersData(q.from, q.to);
+    const db = host.prisma;
+    // расходы вне заказов за период (по дате начисления): начисления без товара, не привязанные к отправлениям ленты
+    const nonItem = await db.ueAccLine.findMany({ where: { sku: '', date: { gte: dt(q.from), lte: dt(q.to) } } });
+    const linked = new Set((await Promise.all(chunk([...new Set(nonItem.map((l) => l.unit))], 5000).map((u) => db.ueOrder.findMany({ where: { posting: { in: u } }, select: { posting: true } })))).flat().map((x) => x.posting));
+    const cpoAll = new Set(c.cpoAll.map((x) => x.id));
+    const shop = new Map<string, { label: string; amount: number }>();
+    const addShop = (key: string, label: string, v: number) => { const x = shop.get(key) ?? { label, amount: 0 }; x.amount += v; shop.set(key, x); };
+    for (const l of nonItem) {
+      if (linked.has(l.unit)) continue;
+      if (l.field === 'shop:41') continue; // клики — по заказам (оценка)
+      if (l.field === 'shop:54' && !cpoAll.has(l.unit)) continue; // оплата за заказ «выбранные товары» — точно по заказам
+      const cat = store.feeType(c.s, l.field).cat; if (cat === 'ignore') continue;
+      addShop(l.field === 'shop:54' ? 'cpoAll' : l.field, l.field === 'shop:54' ? 'Оплата за заказ — все товары' : store.feeType(c.s, l.field).label.replace(/\s*\(тип \d+\)$/, ''), l.amount);
+    }
+    // клики в дни без заказов товара — тоже вне заказов
+    const withOrders = new Set(built.map((x) => `${x.sku}|${x.day}`));
+    let lost = 0; for (const f of c.raw.funnel) if (f.date >= q.from && f.date <= q.to && f.spendClick && !withOrders.has(`${f.sku}|${f.date}`)) lost += f.spendClick;
+    if (lost) addShop('clicksNoOrders', 'Клики в дни без заказов товара', -lost);
+    return {
+      from: q.from, to: q.to,
+      rows: built.map(({ L, lines, ...r }) => r),
+      shop: [...shop].map(([key, x]) => ({ key, label: x.label, amount: round(x.amount, 2) })).filter((x) => Math.abs(x.amount) >= 0.5).sort((a, b) => a.amount - b.amount),
+      sync: sync.status(),
+    };
+  }
+
+  async function order(posting: string) {
+    const o = await host.prisma.ueOrder.findFirst({ where: { posting } });
+    if (!o) return null;
+    const d = ymd(o.day);
+    const { built } = await ordersData(d, d, posting);
+    const x = built[0]; if (!x) return null;
+    // хронология: день заказа и дни начислений по статьям
+    const ev: { date: string; t: string; bad?: boolean }[] = [{ date: x.day, t: `Заказ · ${x.scheme}${x.warehouse ? ` · склад ${x.warehouse}` : ''}` }];
+    const byDate = new Map<string, Set<string>>();
+    for (const l of x.lines ?? []) { const s = byDate.get(l.date) ?? new Set(); s.add(l.field); byDate.set(l.date, s); }
+    for (const [date, fs] of [...byDate].sort()) {
+      const has = (p: string) => [...fs].some((f) => f.startsWith(p));
+      if (has('seller')) ev.push({ date, t: 'Доставлен · начислена продажа' });
+      if (has('ret:')) ev.push({ date, t: 'Возврат: продажа сторнирована', bad: true });
+      if (!has('seller') && !has('ret:') && has('svc:')) ev.push({ date, t: 'Начислена логистика', bad: x.outcome !== 'done' });
+      if (has('shop:')) ev.push({ date, t: 'Штраф или сбор Ozon', bad: true });
+      if (has('item:') && !has('seller')) ev.push({ date, t: 'Эквайринг и сборы' });
+    }
+    if (x.est) ev.push({ date: '', t: 'Ждём доставку — начислений ещё нет' });
+    return { ...x, lines: undefined, events: ev };
+  }
+
+  return { summary, skus, card, orders, order };
 }
 export type Service = ReturnType<typeof createService>;
 export { DAY };

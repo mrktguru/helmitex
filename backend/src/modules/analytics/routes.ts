@@ -47,6 +47,10 @@ export function createRouter(host: AnalyticsHost, store: Store, sync: Sync, cata
 
   r.get('/card/:sku', h(async (req, res) => { res.json(await svc.card(req.params.sku, { ...period(req.query), basis: basis(req.query) })); }));
 
+  // Лента заказов: прибыль каждого отправления и расходы вне заказов; одно отправление — с разбивкой и хронологией
+  r.get('/orders', h(async (req, res) => { const p = period(req.query, 30); res.json(await svc.orders(p)); }));
+  r.get('/orders/:posting', h(async (req, res) => { const x = await svc.order(req.params.posting); if (!x) { res.status(404).json({ error: 'Отправление не найдено' }); return; } res.json(x); }));
+
   // «Обновить»: цены в Ozon + себестоимость (и, по галочке, в Ozon) + плановые параметры
   const upd = z.object({
     price: z.number().positive().optional(), oldPrice: z.number().min(0).optional(), minPrice: z.number().min(0).optional(),

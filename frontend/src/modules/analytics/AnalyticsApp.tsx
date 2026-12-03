@@ -7,10 +7,11 @@ import Summary from './Summary';
 import SkuTable from './SkuTable';
 import Card from './Card';
 import Settings from './Settings';
+import Orders from './Orders';
 import { Seg, addDays, btnS, todayMsk } from './ui';
 import { PremiumContext } from './premium';
 
-type Tab = 'sum' | 'sku' | 'card' | 'set';
+type Tab = 'sum' | 'sku' | 'orders' | 'card' | 'set';
 
 export default function AnalyticsApp({ api, title = 'Аналитика' }: { api: AnalyticsApi; title?: string }) {
   const [p, setP] = useSearchParams();
@@ -45,14 +46,14 @@ export default function AnalyticsApp({ api, title = 'Аналитика' }: { ap
       {tab !== 'set' && <>
         <div className="flex flex-wrap items-center gap-3">
           <Seg value={scheme} options={[['all', 'FBO + FBS'], ['FBO', 'FBO'], ['FBS', 'FBS']]} onChange={(v) => set({ scheme: v === 'all' ? null : v })} label="Схема" />
-          {tab !== 'sku' && <span title="По заказам — сразу: заказы × выкуп. По начислениям — факт Ozon по дате начисления, приходит с задержкой."><Seg value={basis} options={[['orders', 'По заказам'], ['accr', 'По начислениям']]} onChange={(v) => set({ basis: v === 'orders' ? null : v })} label="База" /></span>}
+          {tab !== 'sku' && tab !== 'orders' && <span title="По заказам — сразу: заказы × выкуп. По начислениям — факт Ozon по дате начисления, приходит с задержкой."><Seg value={basis} options={[['orders', 'По заказам'], ['accr', 'По начислениям']]} onChange={(v) => set({ basis: v === 'orders' ? null : v })} label="База" /></span>}
           {tab !== 'sku' && <>
             <label className="flex items-center gap-1.5 text-sm text-slate-600">с<input type="date" value={from} max={to} onChange={(e) => e.target.value && set({ from: e.target.value })} className="border border-slate-300 rounded-lg h-9 px-2 text-sm bg-white" /></label>
             <label className="flex items-center gap-1.5 text-sm text-slate-600">по<input type="date" value={to} min={from} max={today} onChange={(e) => e.target.value && set({ to: e.target.value })} className="border border-slate-300 rounded-lg h-9 px-2 text-sm bg-white" /></label>
           </>}
         </div>
         <div role="tablist" className="flex gap-1 border-b border-slate-200 overflow-x-auto">
-          {([['sum', 'Сводка'], ['sku', 'Артикулы'], ['card', 'Карточка артикула']] as [Tab, string][]).map(([k, l]) => (
+          {([['sum', 'Сводка'], ['sku', 'Артикулы'], ['orders', 'Заказы'], ['card', 'Карточка артикула']] as [Tab, string][]).map(([k, l]) => (
             <button key={k} role="tab" aria-selected={tab === k} onClick={() => set({ tab: k, sku: k === 'card' ? sku ?? products[0]?.sku ?? null : sku })}
               className={clsx('px-4 h-10 text-sm -mb-px border-b-2 whitespace-nowrap transition-colors', tab === k ? 'border-brand-600 text-slate-900 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800')}>{l}</button>
           ))}
@@ -60,6 +61,7 @@ export default function AnalyticsApp({ api, title = 'Аналитика' }: { ap
       </>}
 
       {tab === 'sum' && <Summary api={api} from={from} to={to} basis={basis} scheme={scheme} />}
+      {tab === 'orders' && <Orders api={api} from={from} to={to} scheme={scheme} />}
       {tab === 'sku' && <SkuTable api={api} scheme={scheme} onOpen={(s) => set({ tab: 'card', sku: s })} />}
       {tab === 'card' && (sku ?? products[0]?.sku) && <Card api={api} sku={(sku ?? products[0]?.sku)!} from={from} to={to} basis={basis} products={products} onBack={() => set({ tab: 'sku' })} onSelect={(s: string) => set({ sku: s })} />}
       {tab === 'set' && <Settings api={api} />}

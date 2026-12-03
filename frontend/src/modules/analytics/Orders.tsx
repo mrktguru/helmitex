@@ -1,0 +1,284 @@
+// Лента заказов: прибыль каждого отправления, почему заказ в минусе и расходы вне заказов.
+// Строка — отправление × товар; клик открывает панель справа (таблица остаётся видна, ↑ ↓ — соседний заказ, Esc — закрыть).
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import clsx from 'clsx';
+import type { AnalyticsApi, Scheme } from './api';
+import { dm, fmt, pc, rub } from './ui';
+
+type Col = 'rev' | 'ret' | 'comm' | 'logi' | 'rlogi' | 'partner' | 'fine' | 'ads' | 'tax' | 'cost';
+const COLS: { k: Col; l: string; full: string; h: string; g: string }[] = [
+  { k: 'rev', l: 'Выручка', full: 'Выручка', h: 'реализация + баллы за скидки + программы партнёров', g: 'Продажа' },
+  { k: 'ret', l: 'Возврат', full: 'Возврат', h: 'сторно выручки, если товар вернули', g: 'Продажа' },
+  { k: 'comm', l: 'Комиссия', full: 'Комиссия Ozon', h: 'вознаграждение Ozon и его возврат', g: 'Ozon' },
+  { k: 'logi', l: 'Логистика', full: 'Логистика и доставка', h: 'логистика и доставка до места выдачи', g: 'Ozon' },
+  { k: 'rlogi', l: 'Обр. логист.', full: 'Обратная логистика', h: 'возвраты и невыкупы', g: 'Ozon' },
+  { k: 'partner', l: 'Партнёры', full: 'Услуги партнёров', h: 'эквайринг, ПВЗ, drop-off, обработка возвратов', g: 'Ozon' },
+  { k: 'fine', l: 'Штрафы', full: 'Штрафы и сборы', h: 'штрафы Ozon по этому отправлению', g: 'Ozon' },
+  { k: 'ads', l: 'Реклама', full: 'Реклама', h: 'оплата за заказ — точно; клики — оценка: расход за день по товару ÷ его заказы', g: 'Реклама' },
+  { k: 'tax', l: 'Налог', full: 'Налог', h: 'с оплаты покупателя', g: 'Налог и себест.' },
+  { k: 'cost', l: 'Себест.', full: 'Себестоимость', h: 'себестоимость проданных штук', g: 'Налог и себест.' },
+];
+const WHY: [string, string][] = [['fine', 'Штраф'], ['promo', 'Акция'], ['ret', 'Возврат'], ['nopick', 'Невыкуп'], ['ads', 'Реклама > прибыли'], ['logi', 'Дальняя логистика']];
+const TAG: Record<string, string> = {
+  fine: 'bg-amber-100 text-amber-900', promo: 'bg-pink-100 text-pink-900', ret: 'bg-red-100 text-red-900', nopick: 'bg-orange-100 text-orange-900',
+  cancel: 'bg-slate-100 text-slate-600', ads: 'bg-brand-100 text-brand-800', logi: 'bg-indigo-100 text-indigo-900', wait: 'bg-slate-100 text-slate-600',
+};
+const STATUS: Record<string, string> = { done: 'доставлен', return: 'возврат', nopick: 'невыкуп', cancel: 'отмена', wait: 'в пути' };
+
+const Chev = ({ dir = 'right' }: { dir?: 'right' | 'left' }) => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={dir === 'left' ? { transform: 'rotate(180deg)' } : undefined}><path d="m9 6 6 6-6 6" /></svg>
+);
+const Cross = () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>;
+const Search = () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>;
+
+const sgn = (v: number | null | undefined) => (v != null && v > 0.5 ? '+' : '') + rub(v);
+const ctl = 'h-8 border border-slate-300 rounded-lg bg-white text-sm px-2.5 focus:outline-none focus:ring-2 focus:ring-brand-500/40 focus:border-brand-500';
+const seg = 'inline-flex bg-slate-100 rounded-lg p-0.5 max-w-full overflow-x-auto';
+const segB = (on: boolean) => clsx('h-7 px-2.5 rounded-md text-[12.5px] whitespace-nowrap transition-colors', on ? 'bg-white text-slate-900 font-semibold shadow-sm' : 'text-slate-600 hover:text-slate-900');
+
+type Src = 'all' | 'ad' | 'organic' | 'unknown';
+// источник: «оплата за заказ» — точно; клики Ozon по заказам не раскладывает, но если в этот день у товара
+// все заказы рекламные (или ни одного) — источник тоже известен точно
+const srcOf = (r: any): Exclude<Src, 'all'> => (r.src.cpo || (r.src.all > 0 && r.src.ad >= r.src.all) ? 'ad' : r.src.ad === 0 ? 'organic' : 'unknown');
+
+export default function Orders({ api, from, to, scheme }: { api: AnalyticsApi; from: string; to: string; scheme: Scheme }) {
+  const [data, setData] = useState<any>(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [q, setQ] = useState('');
+  const [sku, setSku] = useState('');
+  const [src, setSrc] = useState<Src>('all');
+  const [out, setOut] = useState<'all' | 'plus' | 'minus' | 'wait'>('all');
+  const [why, setWhy] = useState<Set<string>>(new Set());
+  const [limit, setLimit] = useState(300);
+  const [sel, setSel] = useState<string | null>(null);
+  const [shopOpen, setShopOpen] = useState(false);
+
+  useEffect(() => {
+    let live = true; setBusy(true); setErr('');
+    api.orders({ from, to }).then((d: any) => live && setData(d)).catch((e: any) => live && setErr(e.message)).finally(() => live && setBusy(false));
+    return () => { live = false; };
+  }, [from, to]);
+
+  const all: any[] = data?.rows ?? [];
+  const skus = useMemo(() => { const m = new Map<string, { name: string; offer: string | null }>(); for (const r of all) m.set(r.sku, { name: r.name, offer: r.offer }); return [...m].sort((a, b) => a[1].name.localeCompare(b[1].name, 'ru')); }, [data]);
+  const pass = (r: any, skip?: string) => {
+    if (scheme !== 'all' && r.scheme !== scheme) return false;
+    if (q && !`${r.posting} ${r.orderNo} ${r.name} ${r.offer ?? ''} ${r.sku}`.toLowerCase().includes(q.toLowerCase())) return false;
+    if (skip !== 'sku' && sku && r.sku !== sku) return false;
+    if (skip !== 'src' && src !== 'all' && srcOf(r) !== src) return false;
+    if (skip !== 'out' && out !== 'all' && !(out === 'wait' ? r.est : out === 'plus' ? !r.est && r.profit >= 0 : !r.est && r.profit < 0)) return false;
+    if (skip !== 'why' && why.size && ![...why].every((k) => r.reasons.some((x: any) => x.k === k))) return false;
+    return true;
+  };
+  const rows = useMemo(() => all.filter((r) => pass(r)), [data, q, sku, src, out, why, scheme]);
+  const t = useMemo(() => {
+    const s = { n: rows.length, wait: 0, minus: 0, lost: 0, profit: 0 };
+    for (const r of rows) { s.profit += r.profit; if (r.est) s.wait++; else if (r.profit < 0) { s.minus++; s.lost += r.profit; } }
+    return s;
+  }, [rows]);
+  const shop: any[] = data?.shop ?? [];
+  const shopSum = shop.reduce((a, x) => a + x.amount, 0);
+  const filtered = !!(q || sku || src !== 'all' || out !== 'all' || why.size);
+  const reset = () => { setQ(''); setSku(''); setSrc('all'); setOut('all'); setWhy(new Set()); };
+
+  // ↑ ↓ — соседний заказ, Esc — закрыть панель
+  const ids = rows.map((r) => r.posting + '|' + r.sku);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (!sel) return;
+      if (e.key === 'Escape') { setSel(null); return; }
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !(e.target as HTMLElement)?.matches?.('input,select,textarea')) {
+        e.preventDefault(); const i = ids.indexOf(sel); const n = ids[Math.min(ids.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+        if (n) { setSel(n); document.querySelector(`[data-row="${CSS.escape(n)}"]`)?.scrollIntoView({ block: 'nearest' }); }
+      }
+    };
+    window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
+  }, [sel, ids.join(',')]);
+  const step = (d: number) => { const i = ids.indexOf(sel ?? ''); const n = ids[Math.min(ids.length - 1, Math.max(0, i + d))]; if (n) setSel(n); };
+
+  if (!data) return <div className="bg-white rounded-xl border border-slate-200 p-5 text-sm text-slate-500">{err ? <span className="text-red-700">{err}</span> : 'Собираю заказы… Первый раз модуль загружает отправления Ozon за весь период — это может занять пару минут.'}</div>;
+
+  const selRow = sel ? all.find((r) => r.posting + '|' + r.sku === sel) : null;
+  const cnt = (k: string) => all.filter((r) => pass(r, 'why') && r.reasons.some((x: any) => x.k === k)).length;
+  const th = 'sticky z-10 bg-slate-50 text-slate-500 font-medium text-[11px] px-2 py-1.5 text-right whitespace-nowrap border-b border-slate-200';
+  const groups: { g: string; n: number }[] = []; for (const c of COLS) { const g = groups[groups.length - 1]; if (g && g.g === c.g) g.n++; else groups.push({ g: c.g, n: 1 }); }
+  const sep = (i: number) => i === 0 || COLS[i - 1].g !== COLS[i].g;
+
+  return (
+    <div className={clsx('transition-opacity', busy && 'opacity-60')}>
+      <div className="bg-white rounded-xl border border-slate-200 min-w-0">
+        {/* фильтры */}
+        <div className="p-3 border-b border-slate-200 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="relative"><span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"><Search /></span>
+              <input className={clsx(ctl, 'pl-8 w-[260px]')} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Отправление, заказ, товар или артикул" aria-label="Поиск по отправлению или товару" /></label>
+            <select className={clsx(ctl, 'max-w-[280px]')} value={sku} onChange={(e) => setSku(e.target.value)} aria-label="Товар">
+              <option value="">Все товары</option>{skus.map(([k, v]) => <option key={k} value={k}>{v.name}{v.offer ? ` · ${v.offer}` : ''}</option>)}
+            </select>
+            <div className={seg} role="group" aria-label="Источник заказа" title="«Оплата за заказ» — точно. Клики Ozon по заказам не раскладывает: «Реклама» и «Органика» — дни, когда все заказы товара были рекламными или ни одного; остальное — «Не определить»">
+              {([['all', 'Все'], ['ad', 'Реклама'], ['organic', 'Органика'], ['unknown', 'Не определить']] as [Src, string][]).map(([k, l]) => <button key={k} className={segB(src === k)} aria-pressed={src === k} onClick={() => setSrc(k)}>{l}</button>)}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className={clsx(seg, 'mr-2')} role="group" aria-label="Исход">
+              {([['all', 'Все'], ['plus', 'В плюсе'], ['minus', 'В минусе'], ['wait', 'Ждут начислений']] as const).map(([k, l]) => <button key={k} className={segB(out === k)} aria-pressed={out === k} onClick={() => setOut(k)}>{l}</button>)}
+            </div>
+            <span className="text-[12px] text-slate-500 mr-1">Причина</span>
+            {WHY.map(([k, l]) => { const on = why.has(k); return (
+              <button key={k} aria-pressed={on} onClick={() => setWhy((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; })}
+                className={clsx('h-7 px-2.5 rounded-full border text-[12.5px] inline-flex items-center gap-1.5 transition-colors', on ? 'bg-brand-600 border-brand-600 text-white' : 'bg-white border-slate-300 text-slate-700 hover:border-slate-400')}>
+                {l}<span className="font-mono text-[11px] opacity-70">{cnt(k)}</span></button>); })}
+            {filtered && <button className="text-[12.5px] text-brand-700 underline decoration-brand-700/30 underline-offset-2 hover:decoration-brand-700 ml-2" onClick={reset}>Сбросить фильтры</button>}
+          </div>
+        </div>
+
+        {/* строка-реестр */}
+        <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[13px] text-slate-600 px-3 py-2.5 border-b border-slate-200 bg-slate-50/70">
+          <span><b className="font-mono text-slate-900">{fmt(t.n)}</b> {t.n % 10 === 1 && t.n % 100 !== 11 ? 'заказ' : 'заказов'}{t.wait ? <span className="text-slate-400"> ({t.wait} в пути)</span> : null}</span>
+          <span>прибыль заказов <b className={clsx('font-mono', t.profit < 0 ? 'text-red-700' : 'text-slate-900')}>{sgn(t.profit)}</b></span>
+          {t.minus > 0 && <span><button className="text-brand-700 underline decoration-brand-700/30 underline-offset-2 hover:decoration-brand-700" onClick={() => setOut('minus')}>{t.minus} в минусе</button> на <b className="font-mono text-red-700">{rub(t.lost)}</b></span>}
+          <span className="relative">вне заказов <button className="font-mono text-brand-700 underline decoration-brand-700/30 underline-offset-2 hover:decoration-brand-700" onClick={() => setShopOpen((v) => !v)} aria-expanded={shopOpen}>{rub(shopSum)}</button>
+            {shopOpen && <ShopPop shop={shop} sum={shopSum} onClose={() => setShopOpen(false)} />}</span>
+          <span className="ml-auto">итог магазина <b className={clsx('font-mono', t.profit + shopSum < 0 ? 'text-red-700' : 'text-slate-900')}>{sgn(t.profit + shopSum)}</b>{filtered && <span className="text-slate-400 text-[12px]"> · расходы вне заказов — за весь период</span>}</span>
+        </div>
+
+        {/* лента */}
+        <div className="overflow-auto max-h-[72vh] thin">
+          <table className="min-w-full border-separate border-spacing-0 text-[12.5px]">
+            <thead>
+              <tr>{/* группы колонок */}
+                <th className={clsx(th, 'top-0 left-0 z-30 text-left')} style={{ minWidth: 64 }} /><th className={clsx(th, 'top-0 left-[64px] z-30')} /><th className={clsx(th, 'top-0')} colSpan={3} />
+                {groups.map((g) => <th key={g.g} colSpan={g.n} className={clsx(th, 'top-0 text-center text-[10.5px] uppercase tracking-wider font-semibold text-brand-700 border-l border-slate-100')}>{g.g}</th>)}
+                <th className={clsx(th, 'top-0 border-l border-slate-100')} colSpan={2} />
+              </tr>
+              <tr>
+                <th className={clsx(th, 'top-[27px] left-0 z-30 text-left')}>Дата</th>
+                <th className={clsx(th, 'top-[27px] left-[64px] z-30 text-left')} style={{ minWidth: 240 }}>Отправление · товар</th>
+                <th className={clsx(th, 'top-[27px] text-left pl-3.5')}>Схема</th><th className={clsx(th, 'top-[27px] text-left')}>Источник</th><th className={clsx(th, 'top-[27px]')}>Цена</th>
+                {COLS.map((c, i) => <th key={c.k} className={clsx(th, 'top-[27px]', sep(i) && 'border-l border-slate-100')} title={c.h}>{c.l}</th>)}
+                <th className={clsx(th, 'top-[27px] border-l border-slate-100')}>Прибыль</th><th className={clsx(th, 'top-[27px] text-left')}>Почему</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.slice(0, limit).map((r) => { const id = r.posting + '|' + r.sku; const on = sel === id; const s = srcOf(r); return (
+                <tr key={id} data-row={id} tabIndex={0} onClick={() => setSel(on ? null : id)} onKeyDown={(e) => e.key === 'Enter' && setSel(on ? null : id)}
+                  className={clsx('group cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-400 focus-visible:-outline-offset-2', on ? '[&>td]:bg-brand-50' : '[&>td]:bg-white hover:[&>td]:bg-slate-50')}>
+                  <td className="sticky left-0 z-[5] px-2 py-1.5 border-b border-slate-100 font-mono text-slate-500 whitespace-nowrap" style={{ minWidth: 64 }}>{dm(r.day)}</td>
+                  <td className="sticky left-[64px] z-[5] px-2 py-1.5 border-b border-slate-100 shadow-[1px_0_0_#f1f5f9]" style={{ minWidth: 240, maxWidth: 240 }}>
+                    <div className="truncate font-medium" title={r.name}>{r.name}{r.qty > 1 ? ` ×${r.qty}` : ''}</div>
+                    <div className="font-mono text-[11px] text-slate-400 truncate">{r.posting}</div></td>
+                  <td className="px-2 pl-3.5 py-1.5 border-b border-slate-100 text-slate-500">{r.scheme}</td>
+                  <td className="px-2 py-1.5 border-b border-slate-100 whitespace-nowrap"><SrcCell r={r} s={s} /></td>
+                  <td className="px-2 py-1.5 border-b border-slate-100 text-right font-mono whitespace-nowrap">{rub(r.price * r.qty)}{r.ref && r.actions.length > 0 && r.price < r.ref - 0.5 ? <div className="text-[11px] text-slate-400 line-through">{rub(r.ref * r.qty)}</div> : null}</td>
+                  {COLS.map((c, i) => { const v = r.col[c.k]; return <td key={c.k} className={clsx('px-2 py-1.5 border-b border-slate-100 text-right font-mono whitespace-nowrap', sep(i) && 'border-l border-l-slate-100', Math.abs(v) < 0.5 ? 'text-slate-300' : v < 0 ? 'text-red-700' : '')}>{Math.abs(v) < 0.5 ? '—' : rub(v)}</td>; })}
+                  <td className={clsx('px-2 py-1.5 border-b border-slate-100 border-l border-l-slate-100 text-right font-mono font-semibold whitespace-nowrap', r.profit < 0 ? 'text-red-700' : 'text-green-700')}>{r.est && <span className="text-slate-400 font-normal" title="начислений ещё нет — прогноз">≈ </span>}{sgn(r.profit)}</td>
+                  <td className="px-2 py-1.5 border-b border-slate-100"><Tags r={r} /></td>
+                </tr>); })}
+              {rows.length === 0 && <tr><td colSpan={COLS.length + 7} className="py-10 text-center text-slate-500">Под фильтры не попал ни один заказ. {filtered && <button className="text-brand-700 underline underline-offset-2" onClick={reset}>Сбросить фильтры</button>}</td></tr>}
+            </tbody>
+          </table>
+          {rows.length > limit && <div className="p-3 text-center"><button className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:border-slate-400 text-sm" onClick={() => setLimit((l) => l + 300)}>Показать ещё {fmt(Math.min(300, rows.length - limit))} из {fmt(rows.length - limit)}</button></div>}
+        </div>
+      </div>
+      <p className="text-xs text-slate-500 mt-2 leading-5 max-w-5xl">Строка — отправление. Суммы со знаком: «+» пришло, «−» ушло. <b>Реклама:</b> «оплата за заказ» — точно по заказу; клики Ozon по заказам не раскладывает — расход кампании за день по товару делится на все его заказы этого дня (оценка). <b>Вне заказов</b> — то, что Ozon начисляет на магазин или поставку: кросс-докинг, размещение, подписки, отзывы, «оплата за заказ — все товары», клики в дни без заказов. Заказ «в пути» посчитан по прогнозу — начисления придут после доставки.</p>
+
+      <Drawer api={api} row={selRow} onClose={() => setSel(null)} onStep={step} />
+    </div>
+  );
+}
+
+function SrcCell({ r, s }: { r: any; s: string }) {
+  if (r.src.cpo) return <span className="inline-flex items-center gap-1.5 text-[12px] text-slate-700"><i className="w-[7px] h-[7px] rounded-sm bg-[#0A6F67]" />оплата за заказ</span>;
+  if (s === 'ad') return <span className="inline-flex items-center gap-1.5 text-[12px] text-slate-700" title="в этот день все заказы товара пришли с рекламы за клики"><i className="w-[7px] h-[7px] rounded-sm bg-[#0A9A8E]" />клики</span>;
+  if (s === 'organic') return <span className="inline-flex items-center gap-1.5 text-[12px] text-slate-700" title="в этот день у товара не было рекламных заказов"><i className="w-[7px] h-[7px] rounded-sm bg-[#EB6834]" />органика</span>;
+  return <span className="inline-flex items-center gap-1.5 text-[12px] text-slate-500" title={`Ozon не говорит, какой именно заказ рекламный: в этот день у товара ${r.src.ad} рекламных из ${r.src.all}`}><i className="w-[7px] h-[7px] rounded-sm bg-gradient-to-r from-[#0A9A8E] to-[#EB6834]" />{r.src.ad} из {r.src.all} рекл.</span>;
+}
+function Tags({ r }: { r: any }) {
+  if (!r.reasons.length) return <span className="text-[11.5px] text-slate-400">—</span>;
+  return <div className="flex gap-1 whitespace-nowrap">{r.reasons.map((x: any) => <span key={x.k} className={clsx('inline-flex items-center h-5 px-1.5 rounded text-[11.5px] font-medium', TAG[x.k])}>{x.t}</span>)}</div>;
+}
+
+function ShopPop({ shop, sum, onClose }: { shop: any[]; sum: number; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => { const k = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) onClose(); }; setTimeout(() => window.addEventListener('click', k)); return () => window.removeEventListener('click', k); }, []);
+  return (
+    <div ref={ref} className="absolute z-40 top-6 left-0 w-[400px] max-w-[90vw] bg-white border border-slate-200 rounded-xl shadow-lg p-3 text-[12.5px]">
+      <div className="flex justify-between font-semibold mb-1"><span>Расходы вне заказов</span><span className={clsx('font-mono', sum < 0 && 'text-red-700')}>{rub(sum, 2)}</span></div>
+      {shop.length ? shop.map((x) => <div key={x.key} className="flex justify-between gap-4 py-0.5"><span className="text-slate-600">{x.label}</span><span className={clsx('font-mono', x.amount < 0 && 'text-red-700')}>{rub(x.amount, 2)}</span></div>) : <p className="text-slate-500">За период таких начислений нет.</p>}
+      <p className="text-[11.5px] text-slate-500 mt-2">Ozon начисляет их на магазин или поставку, а не на заказ, — по заказам не распределяем. Период — по дате начисления.</p>
+    </div>
+  );
+}
+
+// Панель заказа справа: что произошло, раскладка как в отчёте Ozon, хронология
+function Drawer({ api, row, onClose, onStep }: { api: AnalyticsApi; row: any; onClose: () => void; onStep: (d: number) => void }) {
+  const [d, setD] = useState<any>(null);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    if (!row) return; let live = true; setD(null); setErr('');
+    api.order(row.posting).then((x: any) => live && setD(x)).catch((e: any) => live && setErr(e.message));
+    return () => { live = false; };
+  }, [row?.posting, row?.sku]);
+  const x = d && d.sku === row?.sku ? d : null;
+  const r = x ?? row;
+  return (
+    <aside aria-label="Заказ" aria-hidden={!row} className={clsx('fixed top-0 right-0 bottom-0 z-50 w-[min(540px,100vw)] bg-white border-l border-slate-200 shadow-[-12px_0_32px_-12px_rgba(18,26,26,.18)] flex flex-col transition-transform duration-200 ease-out', row ? 'translate-x-0' : 'translate-x-[105%]')}>
+      {r && <>
+        <div className="flex items-center justify-between gap-3 px-5 h-12 border-b border-slate-200 shrink-0">
+          <span className="text-sm font-semibold font-mono truncate">{r.posting}</span>
+          <span className="flex items-center gap-1">
+            <button className="h-8 w-8 grid place-items-center rounded-md hover:bg-slate-100" onClick={() => onStep(-1)} aria-label="Предыдущий заказ"><Chev dir="left" /></button>
+            <button className="h-8 w-8 grid place-items-center rounded-md hover:bg-slate-100" onClick={() => onStep(1)} aria-label="Следующий заказ"><Chev /></button>
+            <button className="h-8 w-8 grid place-items-center rounded-md hover:bg-slate-100 ml-1" onClick={onClose} aria-label="Закрыть"><Cross /></button>
+          </span>
+        </div>
+        <div className="overflow-auto thin px-5 py-4 space-y-4">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0"><div className="font-semibold leading-snug">{r.name}{r.qty > 1 ? ` × ${r.qty}` : ''}</div>
+              <div className="text-[12px] text-slate-500 mt-0.5">{dm(r.day)} · {r.scheme} · {STATUS[r.outcome]}{r.offer ? ` · арт. ${r.offer}` : ''} · заказ {r.orderNo}</div>
+              <div className="text-[12px] text-slate-500">Продано по {rub(r.price)}{r.actions.length ? ` · акции: ${r.actions.join(', ')}` : ''}{r.clusterFrom && r.clusterTo ? ` · ${r.clusterFrom === r.clusterTo ? `кластер ${r.clusterTo}` : `${r.clusterFrom} → ${r.clusterTo}`}` : ''}</div></div>
+            <div className="text-right shrink-0"><div className={clsx('font-mono text-xl font-semibold', r.profit < 0 ? 'text-red-700' : 'text-green-700')}>{r.est ? '≈ ' : ''}{sgn(r.profit)}</div><div className="text-[11px] text-slate-500">{r.est ? 'прогноз' : 'прибыль заказа'}</div></div>
+          </div>
+          <WhyList r={r} />
+          {err ? <p className="text-sm text-red-700">{err}</p> : !x ? <div className="space-y-2" aria-busy="true">{[0, 1, 2, 3, 4].map((i) => <div key={i} className="h-5 rounded bg-slate-100 animate-pulse" style={{ width: `${90 - i * 9}%` }} />)}</div> : <>
+            <div className="border border-slate-200 rounded-lg px-4 py-3"><Statement x={x} /></div>
+            <div><div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-2">Хронология</div>
+              <ol className="space-y-1.5">{x.events.map((e: any, i: number) => (
+                <li key={i} className="flex items-baseline gap-2.5 text-[12.5px]"><i className={clsx('w-[7px] h-[7px] rounded-full shrink-0 translate-y-[-1px]', e.bad ? 'bg-red-600' : e.date ? 'bg-brand-600' : 'bg-slate-300')} />
+                  <span className="font-mono text-slate-400 w-10 shrink-0">{e.date ? dm(e.date) : '··'}</span><span className={e.bad ? 'text-red-700' : 'text-slate-700'}>{e.t}</span></li>))}</ol></div>
+          </>}
+        </div>
+      </>}
+    </aside>
+  );
+}
+
+function WhyList({ r }: { r: any }) {
+  const T: Record<string, (x: any) => string> = {
+    ret: () => `Покупатель вернул товар: выручка и комиссия сторнированы, а логистика и обработка возврата остались — ${rub(r.profit)}.`,
+    nopick: () => `Покупатель не забрал заказ: выручки нет, а логистика туда и обратно начислена — ${rub(r.profit)}.`,
+    cancel: () => `Заказ отменён, но Ozon успел начислить ${rub(r.profit)}.`,
+    promo: (x) => `Продано в акции «${r.actions[0]}» по ${rub(r.price)} вместо обычных ${rub(r.ref)}. До прибыли не дошло около ${rub(-x.v)} — часть скидки съели бы комиссия и налог.`,
+    fine: () => `Ozon начислил штраф ${rub(r.col.fine)} по этому отправлению. Без него заказ дал бы ${sgn(r.profit - r.col.fine)}.`,
+    ads: () => `До рекламы заказ заработал ${rub(r.profit - r.col.ads)}, а на него пришлось ${rub(-r.col.ads)} рекламы${r.src.cpo ? '' : ' (клики — оценка)'}.`,
+    logi: () => `Товар ехал из кластера «${r.clusterFrom}» в «${r.clusterTo}» — нелокальная доставка дороже.`,
+    wait: () => 'Заказ ещё в пути — начислений нет, прибыль посчитана по средним затратам товара.',
+  };
+  const items = r.reasons.filter((x: any) => T[x.k]);
+  if (!items.length) return <p className="text-[12.5px] text-slate-600">Потерь нет: заказ отработал как задумано.</p>;
+  return <ul className="space-y-2">{items.map((x: any) => <li key={x.k} className="flex gap-2.5 items-start"><span className={clsx('inline-flex items-center h-5 px-1.5 rounded text-[11.5px] font-medium shrink-0', TAG[x.k])}>{x.t}</span><span className="text-[12.5px] text-slate-700 leading-snug">{T[x.k](x)}</span></li>)}</ul>;
+}
+
+function Statement({ x }: { x: any }) {
+  const L: any[] = x.L ?? [];
+  return <div>
+    {COLS.filter((c) => L.some((l) => l.col === c.k)).map((c) => { const items = L.filter((l) => l.col === c.k); const sum = items.reduce((a, l) => a + l.v, 0); return (
+      <Fragment key={c.k}>
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 pt-2 mt-1.5 border-t border-slate-100 first:border-t-0 first:mt-0 first:pt-0 text-[12.5px] font-semibold"><span>{c.full}</span><span className={clsx('font-mono', sum < 0 && 'text-red-700')}>{rub(sum, 2)}</span></div>
+        {(items.length > 1 || items[0].note) && items.map((l, i) => <div key={i} className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 py-0.5 text-[12.5px] text-slate-600"><span className="pl-3">{l.label}{l.note && <span className="block text-[11px] text-slate-400">{l.note}</span>}</span><span className={clsx('font-mono text-[12px]', l.v < 0 && 'text-red-700')}>{rub(l.v, 2)}</span></div>)}
+      </Fragment>); })}
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 pt-2 mt-2 border-t-2 border-slate-200 text-[13px] font-semibold"><span>= Прибыль заказа</span><span className={clsx('font-mono', x.profit < 0 ? 'text-red-700' : 'text-green-700')}>{rub(x.profit, 2)}</span></div>
+    {x.outcome === 'done' && x.col.cost < 0 && <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 text-[12px] text-slate-500 mt-0.5"><span>маржа от себестоимости</span><span className="font-mono">{pc(x.profit / -x.col.cost, 0)}</span></div>}
+  </div>;
+}

@@ -889,3 +889,54 @@ model UeSyncDay {
 
   @@id([kind, date])
 }
+
+// Строки начислений с привязкой к отправлению или заказу (unit_number Ozon) — для ленты заказов.
+// unit — номер отправления (продажа, логистика, штрафы) или заказа (эквайринг); sku '' — начисление без товара.
+// field — как в UeAccrual; у возвратов префикс ret: (ret:seller, ret:sale, ret:commission…)
+model UeAccLine {
+  date   DateTime @db.Date
+  unit   String
+  sku    String
+  scheme String
+  field  String
+  amount Float    @default(0)
+  qty    Int      @default(0)
+
+  @@id([date, unit, sku, field])
+  @@index([unit])
+}
+
+// Отправления (FBO /v3/posting/fbo/list, FBS /v4/posting/fbs/list): по строке на товар в отправлении
+model UeOrder {
+  posting     String
+  sku         String
+  orderNo     String
+  scheme      String
+  day         DateTime @db.Date // день заказа по Москве
+  at          DateTime
+  status      String
+  qty         Int
+  price       Float // цена продажи (после акций продавца), за 1 шт
+  actions     Json // акции из financial_data
+  clusterFrom String?
+  clusterTo   String?
+  warehouse   String?
+  shipLate    Boolean  @default(false) // FBS: отгружен позже срока
+  updatedAt   DateTime @updatedAt
+
+  @@id([posting, sku])
+  @@index([day])
+  @@index([orderNo])
+}
+
+// «Оплата за заказ» по каждому заказу (Performance: отчёт по заказам)
+model UeCpoOrder {
+  orderNo String
+  sku     String
+  date    DateTime @db.Date
+  amount  Float
+  qty     Int
+
+  @@id([orderNo, sku])
+  @@index([date])
+}

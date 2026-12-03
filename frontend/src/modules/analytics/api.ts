@@ -22,6 +22,8 @@ export function createAnalyticsApi(request: Request, base = '/analytics') {
     setCost: (sku: string, d: { from: string; cost: number; toOzon?: boolean }) => send('PUT', `/cost/${sku}`, d),
     deleteCost: (sku: string, from: string) => send('DELETE', `/cost/${sku}/${from}`),
     resync: (from: string, to: string) => send('POST', '/resync', { from, to }),
+    orders: (q: { from: string; to: string }) => get(`/orders?${qs(q)}`),
+    order: (posting: string) => get(`/orders/${encodeURIComponent(posting)}`),
   };
 }
 export type AnalyticsApi = ReturnType<typeof createAnalyticsApi>;
