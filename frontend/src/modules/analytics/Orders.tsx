@@ -106,7 +106,8 @@ export default function Orders({ api, from, to, scheme }: { api: AnalyticsApi; f
 
   const selRow = sel ? all.find((r) => r.posting + '|' + r.sku === sel) : null;
   const cnt = (k: string) => all.filter((r) => pass(r, 'why') && r.reasons.some((x: any) => x.k === k)).length;
-  const th = 'sticky z-10 bg-slate-50 text-slate-500 font-medium text-[11px] px-2 py-1.5 text-right whitespace-nowrap border-b border-slate-200';
+  const th0 = 'sticky z-10 bg-slate-50 text-slate-500 font-medium text-[11px] px-2 py-1.5 whitespace-nowrap border-b border-slate-200';
+  const th = th0 + ' text-right';
   const groups: { g: string; n: number }[] = []; for (const c of COLS) { const g = groups[groups.length - 1]; if (g && g.g === c.g) g.n++; else groups.push({ g: c.g, n: 1 }); }
   const sep = (i: number) => i === 0 || COLS[i - 1].g !== COLS[i].g;
 
@@ -153,16 +154,16 @@ export default function Orders({ api, from, to, scheme }: { api: AnalyticsApi; f
           <table className="min-w-full border-separate border-spacing-0 text-[12.5px]">
             <thead>
               <tr>{/* группы колонок */}
-                <th className={clsx(th, 'top-0 left-0 z-30 text-left')} style={{ minWidth: 64 }} /><th className={clsx(th, 'top-0 left-[64px] z-30')} /><th className={clsx(th, 'top-0')} colSpan={3} />
+                <th className={clsx(th0, 'top-0 left-0 z-30')} style={{ minWidth: 64 }} /><th className={clsx(th0, 'top-0 left-[64px] z-30')} /><th className={clsx(th, 'top-0')} colSpan={3} />
                 {groups.map((g) => <th key={g.g} colSpan={g.n} className={clsx(th, 'top-0 text-center text-[10.5px] uppercase tracking-wider font-semibold text-brand-700 border-l border-slate-100')}>{g.g}</th>)}
                 <th className={clsx(th, 'top-0 border-l border-slate-100')} colSpan={2} />
               </tr>
               <tr>
-                <th className={clsx(th, 'top-[27px] left-0 z-30 text-left')}>Дата</th>
-                <th className={clsx(th, 'top-[27px] left-[64px] z-30 text-left')} style={{ minWidth: 240 }}>Отправление · товар</th>
-                <th className={clsx(th, 'top-[27px] text-left pl-3.5')}>Схема</th><th className={clsx(th, 'top-[27px] text-left')}>Источник</th><th className={clsx(th, 'top-[27px]')}>Цена</th>
+                <th className={clsx(th0, 'top-[27px] left-0 z-30 text-left')}>Дата</th>
+                <th className={clsx(th0, 'top-[27px] left-[64px] z-30 text-left')} style={{ minWidth: 240 }}>Отправление · товар</th>
+                <th className={clsx(th0, 'top-[27px] text-left pl-3.5')}>Схема</th><th className={clsx(th0, 'top-[27px] text-left')}>Источник</th><th className={clsx(th, 'top-[27px]')}>Цена</th>
                 {COLS.map((c, i) => <th key={c.k} className={clsx(th, 'top-[27px]', sep(i) && 'border-l border-slate-100')} title={c.h}>{c.l}</th>)}
-                <th className={clsx(th, 'top-[27px] border-l border-slate-100')}>Прибыль</th><th className={clsx(th, 'top-[27px] text-left')}>Почему</th>
+                <th className={clsx(th, 'top-[27px] border-l border-slate-100')}>Прибыль</th><th className={clsx(th0, 'top-[27px] text-left')}>Почему</th>
               </tr>
             </thead>
             <tbody>
@@ -262,7 +263,7 @@ function Drawer({ api, row, onClose, onStep }: { api: AnalyticsApi; row: any; on
 function WhyList({ r }: { r: any }) {
   const T: Record<string, (x: any) => string> = {
     ret: () => `Покупатель вернул товар: выручка и комиссия сторнированы, а логистика и обработка возврата остались — ${rub(r.profit)}.`,
-    nopick: () => `Покупатель не забрал заказ: выручки нет, а логистика туда и обратно начислена — ${rub(r.profit)}.${r.cancel ? ` Ozon: ${r.cancel}.` : ''}`,
+    nopick: () => (r.cancel ? `Покупатель отказался от заказа после отгрузки (Ozon: ${r.cancel}): выручки нет, а логистика туда и обратно начислена — ${rub(r.profit)}.` : `Покупатель не забрал заказ: выручки нет, а логистика туда и обратно начислена — ${rub(r.profit)}.`),
     cancel: () => `Заказ отменён после отгрузки${r.cancel ? ` (${r.cancel})` : ''}: выручки нет, а Ozon начислил ${rub(r.profit)}.`,
     promo: (x) => `Продано в акции «${r.actions[0]}» по ${rub(r.price)} вместо обычных ${rub(r.ref)}. До прибыли не дошло около ${rub(-x.v)} — часть скидки съели бы комиссия и налог.`,
     fine: () => `Ozon начислил штраф ${rub(r.col.fine)} по этому отправлению. Без него заказ дал бы ${sgn(r.profit - r.col.fine)}.`,
