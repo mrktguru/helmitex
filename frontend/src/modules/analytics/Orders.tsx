@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import type { AnalyticsApi, Scheme } from './api';
-import { PeriodPicker, dm, fmt, pc, rub } from './ui';
+import { PeriodPicker, Switch, addDays, dm, fmt, pc, rub } from './ui';
 
 type Col = 'rev' | 'ret' | 'comm' | 'logi' | 'rlogi' | 'partner' | 'fine' | 'ads' | 'tax' | 'cost';
 const COLS: { k: Col; l: string; full: string; h: string; g: string }[] = [
@@ -14,7 +14,7 @@ const COLS: { k: Col; l: string; full: string; h: string; g: string }[] = [
   { k: 'rlogi', l: 'Обр. логист.', full: 'Обратная логистика', h: 'возвраты и невыкупы', g: 'Ozon' },
   { k: 'partner', l: 'Партнёры', full: 'Услуги партнёров', h: 'эквайринг, ПВЗ, drop-off, обработка возвратов', g: 'Ozon' },
   { k: 'fine', l: 'Штрафы', full: 'Штрафы и сборы', h: 'штрафы Ozon по этому отправлению', g: 'Ozon' },
-  { k: 'ads', l: 'Реклама', full: 'Реклама', h: 'оплата за заказ — точно; клики — оценка: расход за день по товару ÷ его заказы', g: 'Реклама' },
+  { k: 'ads', l: 'Реклама', full: 'Реклама', h: 'оплата за заказ — точно; клики — оценка: цена заказа × ставка товара (расход по РК ÷ выручка всех заказов товара за окно)', g: 'Реклама' },
   { k: 'tax', l: 'Налог', full: 'Налог', h: 'с оплаты покупателя', g: 'Налог и себест.' },
   { k: 'cost', l: 'Себест.', full: 'Себестоимость', h: 'себестоимость проданных штук', g: 'Налог и себест.' },
 ];
@@ -67,12 +67,18 @@ export default function Orders({ api, from, to, scheme, onPeriod, onScheme }: { 
   const [limit, setLimit] = useState(300);
   const [sel, setSel] = useState<string | null>(null);
   const [shopOpen, setShopOpen] = useState(false);
+  // реклама за клики: в заказах или отдельно, окно ставки — запоминаются в браузере
+  const [clicks, setClicks] = useState(() => localStorage.getItem('analytics.orders.clicks') !== '0');
+  const [win, setWin] = useState(() => { const v = Number(localStorage.getItem('analytics.orders.win')); return [7, 14, 30].includes(v) ? v : 14; });
+  const [expl, setExpl] = useState(false);
+  useEffect(() => { localStorage.setItem('analytics.orders.clicks', clicks ? '1' : '0'); localStorage.setItem('analytics.orders.win', String(win)); }, [clicks, win]);
+  const adsQ = { win, clicks: (clicks ? 1 : 0) as 0 | 1 };
 
   useEffect(() => {
     let live = true; setBusy(true); setErr('');
-    api.orders({ from, to }).then((d: any) => live && setData({ ...d, rows: d.rows.map((x: any) => expand(x, d.skus)) })).catch((e: any) => live && setErr(e.message)).finally(() => live && setBusy(false));
+    api.orders({ from, to, ...adsQ }).then((d: any) => live && setData({ ...d, rows: d.rows.map((x: any) => expand(x, d.skus)) })).catch((e: any) => live && setErr(e.message)).finally(() => live && setBusy(false));
     return () => { live = false; };
-  }, [from, to]);
+  }, [from, to, clicks, win]);
 
   const all: any[] = data?.rows ?? [];
   const skus = useMemo(() => { const m = new Map<string, { name: string; offer: string | null }>(); for (const r of all) m.set(r.sku, { name: r.name, offer: r.offer }); return [...m].sort((a, b) => a[1].name.localeCompare(b[1].name, 'ru')); }, [data]);
@@ -182,8 +188,15 @@ export default function Orders({ api, from, to, scheme, onPeriod, onScheme }: { 
             <div className={clsx(part && 'text-[12.5px] text-slate-500')}>{part && 'весь магазин за период: '}<span className="relative">вне заказов <button className="font-mono text-brand-700 underline decoration-brand-700/30 underline-offset-2 hover:decoration-brand-700" onClick={() => setShopOpen((v) => !v)} aria-expanded={shopOpen}>{rub(shopSum)}</button>
               {shopOpen && <ShopPop shop={shop} sum={shopSum} onClose={() => setShopOpen(false)} />}</span>
               {' · '}итог магазина <b className={clsx('font-mono', full + shopSum < 0 ? 'text-red-700' : 'text-slate-900')}>{anyWait ? '≈ ' : ''}{sgn(full + shopSum)}</b></div>
+            <div className="flex justify-end flex-wrap items-center gap-x-3 gap-y-1.5 pt-1">
+              <label className="inline-flex items-center gap-2 text-[12.5px] text-slate-700 cursor-pointer select-none"><Switch on={clicks} onChange={setClicks} label="Клики в заказах" />Клики в заказах</label>
+              <span className="inline-flex items-center gap-1.5 text-[12.5px] text-slate-600" title="За сколько дней до заказа считать ставку рекламы товара">окно
+                <span className={seg} role="group" aria-label="Окно ставки рекламы">{[7, 14, 30].map((w) => <button key={w} className={clsx(segB(win === w), 'h-6 px-2', !clicks && 'opacity-50 cursor-default')} aria-pressed={win === w} disabled={!clicks} onClick={() => setWin(w)}>{w} дн.</button>)}</span></span>
+              <button className="text-[12.5px] text-brand-700 underline decoration-brand-700/30 underline-offset-2 hover:decoration-brand-700" onClick={() => setExpl((v) => !v)} aria-expanded={expl}>{expl ? 'скрыть расчёт' : 'как считается'}</button>
+            </div>
           </div>
         </div>
+        {expl && data.ads && <AdsCalc ads={data.ads} onClicks={() => setClicks(true)} />}
 
         {/* лента */}
         <div className="overflow-auto max-h-[72vh] thin">
@@ -224,9 +237,9 @@ export default function Orders({ api, from, to, scheme, onPeriod, onScheme }: { 
           {rows.length > limit && <div className="p-3 text-center"><button className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:border-slate-400 text-sm" onClick={() => setLimit((l) => l + 300)}>Показать ещё {fmt(Math.min(300, rows.length - limit))} из {fmt(rows.length - limit)}</button></div>}
         </div>
       </div>
-      <p className="text-xs text-slate-500 mt-2 leading-5 max-w-5xl">Строка — отправление. Суммы со знаком: «+» пришло, «−» ушло. <b>Реклама:</b> «оплата за заказ» — точно по заказу; клики Ozon по заказам не раскладывает — расход кампании за день по товару делится на все его заказы этого дня (оценка). <b>Вне заказов</b> — то, что Ozon начисляет на магазин или поставку: кросс-докинг, размещение, подписки, отзывы, «оплата за заказ — все товары», клики в дни без заказов. Заказ «в пути» посчитан по прогнозу — начисления придут после доставки.</p>
+      <p className="text-xs text-slate-500 mt-2 leading-5 max-w-5xl">Строка — отправление. Суммы со знаком: «+» пришло, «−» ушло. <b>Реклама:</b> «оплата за заказ» — точно по заказу; клики Ozon по заказам не раскладывает — заказ получает цену × ставку товара за {win} дн. (оценка, подробнее — «как считается»). <b>Вне заказов</b> — то, что Ozon начисляет на магазин или поставку: кросс-докинг, размещение, подписки, отзывы, «оплата за заказ — все товары», а также {clicks ? 'разница между расходом за клики и отнесённым на заказы' : 'весь расход за клики'}. Заказ «в пути» посчитан по прогнозу — начисления придут после доставки.</p>
 
-      <Drawer api={api} row={selRow} onClose={() => setSel(null)} onStep={step} />
+      <Drawer api={api} row={selRow} adsQ={adsQ} onClose={() => setSel(null)} onStep={step} />
     </div>
   );
 }
@@ -254,15 +267,75 @@ function ShopPop({ shop, sum, onClose }: { shop: any[]; sum: number; onClose: ()
   );
 }
 
+// «Как считается»: реклама за клики по товарам и дням заказа, сверка с расходом и пример
+function AdsCalc({ ads, onClicks }: { ads: any; onClicks: () => void }) {
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const W = ads.win as number;
+  const resid = ads.alloc - ads.spend;
+  const tog = (s: string) => setOpen((o) => { const n = new Set(o); if (n.has(s)) n.delete(s); else n.add(s); return n; });
+  const th = 'px-2 py-1.5 text-right font-medium text-[11px] text-slate-500 border-b border-slate-200 whitespace-nowrap align-bottom';
+  const td = 'px-2 py-1.5 text-right font-mono border-b border-slate-100 whitespace-nowrap';
+  if (!ads.clicks) return (
+    <div className="px-4 py-3 border-b border-slate-200 text-[12.5px] text-slate-600">
+      Клики сейчас не в заказах: весь расход за клики <b className="font-mono text-slate-900">{rub(ads.spend)}</b> стоит во «вне заказов» строкой «Реклама: оплата за клик», прибыль заказов — без него.{' '}
+      <button className="text-brand-700 underline decoration-brand-700/30 underline-offset-2 hover:decoration-brand-700" onClick={onClicks}>Включить клики в заказах</button>
+    </div>);
+  const n = ads.skus.reduce((a: number, s: any) => a + s.n, 0), rev = ads.skus.reduce((a: number, s: any) => a + s.rev, 0);
+  return (
+    <div className="px-4 py-3 border-b border-slate-200 space-y-3">
+      <p className="text-[12.5px] text-slate-600 max-w-4xl">Клики на заказ = цена заказа × <b>ставка товара</b>. Ставка = расход по всем рекламным кампаниям товара за {W} дн. до даты заказа ÷ выручка всех заказов товара (реклама + органика) за те же дни. Нажмите на товар — расчёт по дням.</p>
+      <div className="overflow-x-auto thin">
+        <table className="min-w-full border-separate border-spacing-0 text-[12px]">
+          <thead><tr>
+            <th className={clsx(th, 'text-left')}>Товар / день заказа</th><th className={th}>Заказов</th><th className={th}>Выручка заказов</th>
+            <th className={th}>Расход по РК<br />за окно</th><th className={th}>Выручка товара<br />за окно</th><th className={th}>Ставка =<br />расход ÷ выручка</th><th className={th}>На заказы =<br />выручка × ставка</th>
+          </tr></thead>
+          <tbody>
+            {ads.skus.map((s: any) => { const o = open.has(s.sku); return (
+              <Fragment key={s.sku}>
+                <tr tabIndex={0} aria-expanded={o} onClick={() => tog(s.sku)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), tog(s.sku))} className="cursor-pointer hover:[&>td]:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-400 focus-visible:-outline-offset-2">
+                  <td className="px-2 py-1.5 border-b border-slate-100 text-left"><span className={clsx('inline-block w-3 text-slate-400 transition-transform', o && 'rotate-90')} aria-hidden="true">▸</span> {s.name}</td>
+                  <td className={td}>{fmt(s.n)}</td><td className={td}>{rub(s.rev)}</td><td className={clsx(td, 'text-slate-300')}>—</td><td className={clsx(td, 'text-slate-300')}>—</td>
+                  <td className={td}>{pc(s.rev ? s.alloc / s.rev : 0, 1)}<span className="text-slate-400 text-[11px]"> ср.</span></td><td className={clsx(td, 'font-semibold')}>{rub(s.alloc)}</td>
+                </tr>
+                {o && s.days.map((d: any) => (
+                  <tr key={d.d} className="[&>td]:bg-slate-50/70 text-slate-600">
+                    <td className="px-2 py-1 pl-6 border-b border-slate-100 text-left text-[11.5px]">{dm(d.d)} <span className="text-slate-400">· окно {dm(addDays(d.d, -(d.w - 1)))}–{dm(d.d)}{d.how === 'wide' ? ' (мало заказов — 30 дн.)' : d.how === 'shop' ? ' (ставка магазина)' : ''}</span></td>
+                    <td className={td}>{fmt(d.n)}</td><td className={td}>{rub(d.rev)}</td><td className={td}>{rub(d.sp)}</td><td className={td}>{rub(d.r)}</td><td className={td}>{pc(d.t, 1)}</td><td className={td}>{rub(d.alloc)}</td>
+                  </tr>))}
+              </Fragment>); })}
+            <tr className="font-semibold"><td className="px-2 py-1.5 text-left">Итого на заказы</td><td className={clsx(td, 'border-b-0')}>{fmt(n)}</td><td className={clsx(td, 'border-b-0')}>{rub(rev)}</td><td /><td /><td /><td className={clsx(td, 'border-b-0')}>{rub(ads.alloc)}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div className="grid grid-cols-[1fr_auto] gap-x-6 gap-y-1 text-[12.5px] max-w-[480px]">
+        <span>Расход за клики за период (статистика РК)</span><b className="font-mono text-right">{rub(ads.spend)}</b>
+        <span>Отнесено на заказы</span><b className="font-mono text-right">{rub(ads.alloc)}</b>
+        <span className="border-t border-slate-200 pt-1">Разница по времени → «вне заказов»</span><b className={clsx('font-mono text-right border-t border-slate-200 pt-1', resid < -0.5 && 'text-red-700')}>{sgn(resid)}</b>
+      </div>
+      <p className="text-[11.5px] text-slate-500 max-w-4xl">{resid < -0.5 ? 'Минус: реклама дорожала, ставка за окно ещё помнит дешёвые дни — часть расхода на заказы не легла.' : resid > 0.5 ? 'Плюс: реклама дешевела, ставка за окно ещё помнит дорогие дни — на заказы легло больше, чем потрачено за период.' : 'Расход за период полностью лёг на заказы.'} Отмены и невыкупы тоже получают свою долю.</p>
+      <div className="text-[12.5px] text-slate-700 leading-relaxed max-w-4xl">
+        <div className="font-semibold text-slate-900 mb-1">Как читать (окно {W} дн.)</div>
+        <ul className="list-disc pl-5 space-y-1">
+          <li><b>Пример.</b> Заказ на 1 000 ₽. За {W} дн. до него реклама этого товара стоила 20 000 ₽, а все заказы товара — и с рекламы, и органические — принесли 160 000 ₽. Ставка 20 000 ÷ 160 000 = 12,5%. Клики на заказ: 1 000 × 12,5% = <b>125 ₽</b>. Заказ за 500 ₽ того же дня получит 62,5 ₽.</li>
+          <li><b>Почему не всем поровну и не только рекламным.</b> Ozon не говорит, какой именно заказ пришёл с клика, поэтому долю получает каждый заказ товара — пропорционально цене. В сумме по товару выходит ровно его расход за окно.</li>
+          <li><b>Сверка.</b> Расход за клики за период = на заказах + разница по времени. Разница стоит во «вне заказов», поэтому итог магазина не зависит ни от окна, ни от переключателя — меняется только, где лежит реклама.</li>
+          <li><b>Окно.</b> 7 дн. быстрее реагирует на смену ставок, но скачет от разовых всплесков расхода; 30 дн. ровнее, но долго помнит распродажи и старые ставки. Чем ближе разница по времени к нулю, тем точнее окно повторяет реальный расход.</li>
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 // Панель заказа справа: что произошло, раскладка как в отчёте Ozon, хронология
-function Drawer({ api, row, onClose, onStep }: { api: AnalyticsApi; row: any; onClose: () => void; onStep: (d: number) => void }) {
+function Drawer({ api, row, adsQ, onClose, onStep }: { api: AnalyticsApi; row: any; adsQ: { win: number; clicks: 0 | 1 }; onClose: () => void; onStep: (d: number) => void }) {
   const [d, setD] = useState<any>(null);
   const [err, setErr] = useState('');
   useEffect(() => {
     if (!row) return; let live = true; setD(null); setErr('');
-    api.order(row.posting).then((x: any) => live && setD(x)).catch((e: any) => live && setErr(e.message));
+    api.order(row.posting, adsQ).then((x: any) => live && setD(x)).catch((e: any) => live && setErr(e.message));
     return () => { live = false; };
-  }, [row?.posting, row?.sku]);
+  }, [row?.posting, row?.sku, adsQ.win, adsQ.clicks]);
   const x = d && d.sku === row?.sku ? d : null;
   const r = x ?? row;
   return (

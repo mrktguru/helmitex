@@ -498,9 +498,40 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
   const isSellerAction = (a: string) => !/^Системная|за сч[её]т Озон|за сч[её]т Ozon|Округление|Товарная скидка на доставку|Сквозная/i.test(a);
   const chunk = <T,>(a: T[], n: number) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 
-  async function ordersData(from: string, to: string, only?: string) {
+  // Реклама за клики в заказах. Ozon не говорит, какой заказ пришёл с клика, поэтому заказ получает долю по ставке товара:
+  // ставка = расход по РК товара за окно до даты заказа ÷ выручка ВСЕХ заказов товара (реклама + органика) за те же дни.
+  // Мало заказов в окне (< 5) — окно 30 дней; и там мало — ставка магазина. win — 7 / 14 / 30, clicks=false — клики не в заказах.
+  type AdsOpt = { win: number; clicks: boolean };
+  const ADS_DEF: AdsOpt = { win: 14, clicks: true };
+  type Rate = { t: number; sp: number; r: number; o: number; w: number; how: 'sku' | 'wide' | 'shop' | 'none' };
+  async function adRates(skus: string[], from: string, to: string, win: number) {
+    const fw = await host.funnel(skus, addDays(from, -29), to);
+    const by = new Map<string, { o: number; r: number; sp: number }>(); const shop = new Map<string, { r: number; sp: number }>();
+    for (const f of fw) {
+      by.set(`${f.sku}|${f.date}`, { o: f.orders, r: f.revenue, sp: f.spendClick });
+      const x = shop.get(f.date) ?? { r: 0, sp: 0 }; x.r += f.revenue; x.sp += f.spendClick; shop.set(f.date, x);
+    }
+    const sum = (sku: string, d: string, n: number) => { const t = { o: 0, r: 0, sp: 0 }; for (let i = 0; i < n; i++) { const x = by.get(`${sku}|${addDays(d, -i)}`); if (x) { t.o += x.o; t.r += x.r; t.sp += x.sp; } } return t; };
+    const cache = new Map<string, Rate>();
+    const rate = (sku: string, d: string): Rate => {
+      const k = `${sku}|${d}`; const hit = cache.get(k); if (hit) return hit;
+      let w = win, x = sum(sku, d, w), how: Rate['how'] = 'sku';
+      if (x.o < 5 && w < 30) { w = 30; x = sum(sku, d, w); how = 'wide'; }
+      let v: Rate;
+      if (x.o >= 5 && x.r > 0) v = { t: x.sp / x.r, sp: x.sp, r: x.r, o: x.o, w, how };
+      else if (x.sp < 0.5) v = { t: 0, sp: 0, r: x.r, o: x.o, w, how: 'none' };
+      else { let r = 0, sp = 0; for (let i = 0; i < win; i++) { const y = shop.get(addDays(d, -i)); if (y) { r += y.r; sp += y.sp; } } v = { t: r ? sp / r : 0, sp, r, o: x.o, w: win, how: 'shop' }; }
+      cache.set(k, v); return v;
+    };
+    // расход за клики за период — для сверки с отнесённым на заказы
+    let spend = 0; for (const f of fw) if (f.date >= from && f.date <= to) spend += f.spendClick;
+    return { rate, spend };
+  }
+
+  async function ordersData(from: string, to: string, only?: string, ao: AdsOpt = ADS_DEF) {
     const db = host.prisma;
     const c = await context(from, to, 'all');
+    const ar = await adRates(c.skus, from, to, ao.win);
     if (!(await db.ueSyncDay.count({ where: { kind: 'orders', date: { gte: dt(from), lte: dt(to) } } }))) await sync.syncOrders(from, to).catch((e) => console.warn('[analytics] orders', (e as Error).message));
     const ord = await db.ueOrder.findMany({ where: only ? { posting: only } : { day: { gte: dt(from), lte: dt(to) } } });
     const units = [...new Set(ord.flatMap((o) => [o.posting, o.orderNo]))];
@@ -571,7 +602,9 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       const cp = cpoBy.get(`${o.orderNo}|${o.sku}`);
       if (cp) add('ads', 'Оплата за заказ', -cp.amount, 'точно по заказу');
       const day = ymd(o.day); const f = fun.get(`${o.sku}|${day}`); const n = cnt.get(`${o.sku}|${day}`) ?? 0;
-      if (f?.spendClick && n && o.status !== 'cancelled') add('ads', 'Клики — оценка', -f.spendClick / n, `${rub0(f.spendClick)} за день по товару ÷ ${n} ${n === 1 ? 'заказ' : n < 5 ? 'заказа' : 'заказов'}`);
+      // клики — по ставке товара за окно; отмены и невыкупы тоже получают долю: клики за них оплачены
+      const rt = ar.rate(o.sku, day); const ck = ao.clicks ? -o.price * o.qty * rt.t : 0;
+      if (ck) add('ads', 'Клики — оценка', ck, rt.how === 'shop' ? `${pct1(rt.t)} — ставка магазина за ${rt.w} дн.: у товара мало заказов` : `${rub0(o.price * o.qty)} × ${pct1(rt.t)} — ставка товара за ${rt.w} дн.: расход ${rub0(rt.sp)} ÷ выручка ${rub0(rt.r)}`);
       // налог и себестоимость
       const eq = est ? o.qty * (u?.buyout ?? 1) : 0;
       const base = est ? o.price * eq * (u?.buyerRate ?? 1) : g('buyer') + g('ret:buyer');
@@ -605,17 +638,19 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
         posting: o.posting, orderNo: o.orderNo, sku: o.sku, name: p?.name ?? o.sku, offer: p?.offerId ?? null, image: p?.image ?? null,
         day, at: o.at.toISOString(), scheme: o.scheme, status: o.status, outcome, qty: o.qty, price: o.price, ref: ref ?? null, actions: acts,
         clusterFrom: o.clusterFrom, clusterTo: o.clusterTo, warehouse: o.warehouse, cancel: o.cancel,
-        src: { cpo: !!cp, ad: f ? Math.min(f.adOrders, n) : 0, all: n }, col, profit, est, reasons: R,
+        src: { cpo: !!cp, ad: f ? Math.min(f.adOrders, n) : 0, all: n }, col, profit, est, reasons: R, ck,
         L, lines: only ? own.concat(ofOrder).map((l) => ({ date: ymd(l.date), field: l.field, amount: l.amount })) : undefined,
       });
     }
     built.sort((a, b) => (a.at < b.at ? 1 : -1));
-    return { c, built, ord };
+    return { c, built, ord, ar };
   }
   const rub0 = (v: number) => `${Math.round(v).toLocaleString('ru-RU')} ₽`;
+  const pct1 = (v: number) => `${(v * 100).toLocaleString('ru-RU', { maximumFractionDigits: 1 })}%`;
 
-  async function orders(q: { from: string; to: string }) {
-    const { c, built } = await ordersData(q.from, q.to);
+  async function orders(q: { from: string; to: string } & Partial<AdsOpt>) {
+    const ao: AdsOpt = { win: q.win ?? ADS_DEF.win, clicks: q.clicks ?? ADS_DEF.clicks };
+    const { c, built, ar } = await ordersData(q.from, q.to, undefined, ao);
     const db = host.prisma;
     // расходы вне заказов за период (по дате начисления): начисления без товара, не привязанные к отправлениям ленты
     const nonItem = await db.ueAccLine.findMany({ where: { sku: '', date: { gte: dt(q.from), lte: dt(q.to) } } });
@@ -630,10 +665,25 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       const cat = store.feeType(c.s, l.field).cat; if (cat === 'ignore') continue;
       addShop(l.field === 'shop:54' ? 'cpoAll' : l.field, l.field === 'shop:54' ? 'Оплата за заказ — все товары' : store.feeType(c.s, l.field).label.replace(/\s*\(тип \d+\)$/, ''), l.amount);
     }
-    // клики в дни без заказов товара — тоже вне заказов
-    const withOrders = new Set(built.map((x) => `${x.sku}|${x.day}`));
-    let lost = 0; for (const f of c.raw.funnel) if (f.date >= q.from && f.date <= q.to && f.spendClick && !withOrders.has(`${f.sku}|${f.date}`)) lost += f.spendClick;
-    if (lost) addShop('clicksNoOrders', 'Клики в дни без заказов товара', -lost);
+    // реклама за клики: в заказах — во «вне заказов» только разница (расход периода − отнесено на заказы); не в заказах — весь расход
+    const alloc = -built.reduce((a, x) => a + x.ck, 0);
+    if (ao.clicks) addShop('clicksTiming', 'Реклама: разница по времени', alloc - ar.spend);
+    else addShop('clicks', 'Реклама: оплата за клик', -ar.spend);
+    // «как считается»: по товарам и дням заказа — ставка, заказы, выручка, отнесено
+    const per = new Map<string, { n: number; rev: number; a: number; days: Map<string, { n: number; rev: number; a: number }> }>();
+    if (ao.clicks) for (const x of built) {
+      if (!x.ck) continue;
+      const p = per.get(x.sku) ?? { n: 0, rev: 0, a: 0, days: new Map() }; per.set(x.sku, p);
+      const d = p.days.get(x.day) ?? { n: 0, rev: 0, a: 0 }; p.days.set(x.day, d);
+      for (const t of [p, d]) { t.n++; t.rev += x.price * x.qty; t.a -= x.ck; }
+    }
+    const names = new Map(c.products.map((p) => [p.sku, p.name]));
+    const ads = {
+      win: ao.win, clicks: ao.clicks, spend: round(ar.spend, 2), alloc: round(alloc, 2),
+      skus: [...per].map(([sku, p]) => ({ sku, name: names.get(sku) ?? sku, n: p.n, rev: round(p.rev), alloc: round(p.a),
+        days: [...p.days].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([d, x]) => { const r = ar.rate(sku, d); return { d, n: x.n, rev: round(x.rev), alloc: round(x.a), t: r.t, sp: round(r.sp), r: round(r.r), w: r.w, how: r.how }; }) }))
+        .sort((a, b) => b.alloc - a.alloc),
+    };
     // компактно: за месяц у большого магазина — десятки тысяч строк; товары — справочником, колонки — массивом
     const skus: Record<string, { name: string; offer: string | null }> = {};
     for (const r of built) skus[r.sku] ??= { name: r.name, offer: r.offer };
@@ -642,15 +692,16 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       rows: built.map((r) => ({ p: r.posting, o: r.orderNo, s: r.sku, d: r.day, sc: r.scheme, oc: r.outcome, q: r.qty, pr: r.price, rf: r.ref, a: r.actions[0] ?? null,
         c: OCOLS.map((k) => Math.round(r.col[k] * 100) / 100), pf: r.profit, e: r.est ? 1 : 0, src: [r.src.cpo ? 1 : 0, r.src.ad, r.src.all], r: r.reasons })),
       shop: [...shop].map(([key, x]) => ({ key, label: x.label, amount: round(x.amount, 2) })).filter((x) => Math.abs(x.amount) >= 0.5).sort((a, b) => a.amount - b.amount),
+      ads,
       sync: sync.status(),
     };
   }
 
-  async function order(posting: string) {
+  async function order(posting: string, q: Partial<AdsOpt> = {}) {
     const o = await host.prisma.ueOrder.findFirst({ where: { posting } });
     if (!o) return null;
     const d = ymd(o.day);
-    const { built } = await ordersData(d, d, posting);
+    const { built } = await ordersData(d, d, posting, { win: q.win ?? ADS_DEF.win, clicks: q.clicks ?? ADS_DEF.clicks });
     const x = built[0]; if (!x) return null;
     // хронология: день заказа и дни начислений по статьям
     const ev: { date: string; t: string; bad?: boolean }[] = [{ date: x.day, t: `Заказ · ${x.scheme}${x.warehouse ? ` · склад ${x.warehouse}` : ''}` }];

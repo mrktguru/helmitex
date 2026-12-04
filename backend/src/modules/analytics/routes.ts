@@ -49,8 +49,10 @@ export function createRouter(host: AnalyticsHost, store: Store, sync: Sync, cata
   r.get('/card/:sku', h(async (req, res) => { res.json(await svc.card(req.params.sku, { ...period(req.query), basis: basis(req.query) })); }));
 
   // Лента заказов: прибыль каждого отправления и расходы вне заказов; одно отправление — с разбивкой и хронологией
-  r.get('/orders', h(async (req, res) => { const p = period(req.query, 30); res.json(await svc.orders(p)); }));
-  r.get('/orders/:posting', h(async (req, res) => { const x = await svc.order(req.params.posting); if (!x) { res.status(404).json({ error: 'Отправление не найдено' }); return; } res.json(x); }));
+  // реклама за клики в заказах: win — окно ставки товара (7 / 14 / 30 дней), clicks=0 — клики не в заказах, а весь расход во «вне заказов»
+  const adsOpt = (q: any) => ({ win: [7, 14, 30].includes(Number(q.win)) ? Number(q.win) : 14, clicks: q.clicks !== '0' });
+  r.get('/orders', h(async (req, res) => { const p = period(req.query, 30); res.json(await svc.orders({ ...p, ...adsOpt(req.query) })); }));
+  r.get('/orders/:posting', h(async (req, res) => { const x = await svc.order(req.params.posting, adsOpt(req.query)); if (!x) { res.status(404).json({ error: 'Отправление не найдено' }); return; } res.json(x); }));
 
   // «Обновить»: цены в Ozon + себестоимость (и, по галочке, в Ozon) + плановые параметры
   const upd = z.object({
