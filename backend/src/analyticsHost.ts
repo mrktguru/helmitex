@@ -36,7 +36,7 @@ const host: AnalyticsHost = {
   async funnel(skus, from, to) {
     const [days, cams] = await Promise.all([
       prisma.adDaySku.findMany({ where: { sku: { in: skus }, date: { gte: dt(from), lte: dt(to) } } }),
-      prisma.adDayCampaign.groupBy({ by: ['sku', 'date'], where: { sku: { in: skus }, date: { gte: dt(from), lte: dt(to) } }, _sum: { views: true, clicks: true, toCart: true, orders: true, spend: true } }),
+      prisma.adDayCampaign.groupBy({ by: ['sku', 'date'], where: { sku: { in: skus }, date: { gte: dt(from), lte: dt(to) } }, _sum: { views: true, clicks: true, toCart: true, orders: true, ordersMoney: true, spend: true } }),
     ]);
     const out = new Map<string, FunnelDay>();
     const get = (sku: string, date: string) => {
@@ -45,7 +45,7 @@ const host: AnalyticsHost = {
       return f;
     };
     for (const d of days) Object.assign(get(d.sku, ymd(d.date)), { views: d.views, searchViews: d.searchViews, pdpViews: d.pdpViews, toCart: d.toCart, orders: d.orders, revenue: d.revenue, position: d.position });
-    for (const c of cams) Object.assign(get(c.sku, ymd(c.date)), { adViews: c._sum.views ?? 0, adClicks: c._sum.clicks ?? 0, adCarts: c._sum.toCart ?? 0, adOrders: c._sum.orders ?? 0, spendClick: c._sum.spend ?? 0 });
+    for (const c of cams) Object.assign(get(c.sku, ymd(c.date)), { adViews: c._sum.views ?? 0, adClicks: c._sum.clicks ?? 0, adCarts: c._sum.toCart ?? 0, adOrders: c._sum.orders ?? 0, spendClick: c._sum.spend ?? 0, adRevenue: c._sum.ordersMoney ?? 0 });
     return [...out.values()];
   },
   ensureFunnel: (from, to) => ensureDataBg(from, to),

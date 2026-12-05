@@ -449,8 +449,21 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
   }
 
   // ───────── Карточка артикула ─────────
-  async function card(sku: string, q: { from: string; to: string; basis: Basis }) {
+  async function card(sku: string, q: { from: string; to: string; basis: Basis; win?: number }) {
+    const win = q.win ?? ADS_DEF.win;
     const c = await context(q.from, q.to, 'all');
+    // реклама за клики — по ставке товара за окно (как во вкладке «Заказы»): клики дня = выручка заказов дня × ставка кликов
+    const wkFrom = addDays(q.to, -59);
+    const ar = await adRates(c.skus, [q.from, wkFrom].sort()[0], q.to, win);
+    const clickOf = (d: string) => ar.dayRev(sku, d) * ar.rate(sku, d).t;
+    // прибыль корзины — с кликами по ставке; метрики рекламы (расход, цена клика, ДРР) остаются по факту списаний
+    const MK = Object.keys(zeroMoney()) as (keyof Money)[];
+    const byRate = (b: Bucket): Bucket => {
+      const alloc = b.dates.reduce((a, d) => a + clickOf(d), 0);
+      const m = Object.fromEntries(MK.map((k) => [k, b[k]])) as unknown as Money; m.ads = m.ads - m.adsClick + alloc;
+      const r = finish(m, taxFor(c.s.tax, b.dates[0]), c.s.margin);
+      return Object.assign({}, b, { gross: r.gross, pre: r.pre, tax: r.tax, net: r.net, profit: r.profit, margin: r.margin, perUnit: r.perUnit, adsRate: alloc + b.adsOrder, adsClickRate: alloc });
+    };
     const p = c.products.find((x) => x.sku === sku);
     if (!p) throw new Error(`Товар ${sku} не найден`);
     const pr = p.offerId ? c.prices.get(p.offerId) ?? null : null;
@@ -458,12 +471,12 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const plan = c.s.skus[sku] ?? {};
     const adsPlan = plan.adsPlan ?? c.s.defaults.adsPlan, target = plan.target ?? c.s.margin.target;
     const days = dateRange(q.from, q.to);
-    const series = bucketize(c, days, q.basis, 'day', [sku], false).map((b) => {
+    const series = bucketize(c, days, q.basis, 'day', [sku], false).map(byRate).map((b) => {
       const f = c.raw.funBy.get(`${sku}|${b.key}`);
       const ac = c.raw.accBy.get(`${sku}|${b.key}`);
       return { ...pack(b), price: f && f.orders ? round(f.revenue / f.orders) : null, site: ac && ac.qty > 0 && ac.buyer > 0 ? round(ac.buyer / ac.qty) : null, spendClick: round(b.adsClick), spendCpo: round(b.adsOrder) };
     });
-    const weeks = bucketize(c, dateRange(addDays(q.to, -59), q.to), q.basis, 'week', [sku], false).map(pack);
+    const weeks = bucketize(c, dateRange(wkFrom, q.to), q.basis, 'week', [sku], false).map(byRate).map(pack);
     // эластичность по 90 дням (из базы хозяина)
     const hist = await host.funnel([sku], addDays(q.to, -89), q.to);
     const e = elasticity(hist.map((x) => ({ price: x.orders ? x.revenue / x.orders : 0, orders: x.orders })));
@@ -471,7 +484,18 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const perDay = last14.reduce((t, x) => t + x.orders, 0) / Math.max(1, last14.length);
     const tax = taxFor(c.s.tax, q.to);
     const price = pr?.sellerPrice || (u.orders ? u.ordRev / u.orders : 0);
-    const drr = u.ordRev > 0 ? u.ads / u.ordRev : 0;
+    // ставка рекламы товара на последний день периода: (клики + оплата за заказ) ÷ выручка всех заказов за окно
+    const adsAt = (wn: number) => {
+      const r = ar.rate(sku, q.to, wn); const x = ar.sum(sku, q.to, r.w);
+      let cpo = 0; for (let i = 0; i < r.w; i++) cpo += c.raw.adoBy.get(`${sku}|${addDays(q.to, -i)}`) ?? 0;
+      const cpoRate = x.r > 0 ? cpo / x.r : 0;
+      return { w: r.w, how: r.how, orders: x.o, rev: round(x.r), click: round(x.sp), cpo: round(cpo), adRev: round(x.ar), clickRate: r.t, cpoRate, rate: r.t + cpoRate, drrRk: x.ar > 0 ? x.sp / x.ar : null, adShare: x.r > 0 ? x.ar / x.r : null };
+    };
+    const now = adsAt(win);
+    const drr = now.rate;
+    const uA = { ...u, adsBo: u.buyout }; // реклама на проданную штуку — с поправкой на выкуп
+    let pSpend = 0, pAlloc = 0; for (const d of days) { pSpend += c.raw.funBy.get(`${sku}|${d}`)?.spendClick ?? 0; pAlloc += clickOf(d); }
+    const ads = { win, to: q.to, ...now, buyout: u.buyout, byWin: Object.fromEntries([7, 14, 30].map((w) => [w, adsAt(w)])), period: { spend: round(pSpend), alloc: round(pAlloc) } };
     const charts = await host.charts?.(sku, q.from, q.to).catch(() => null) ?? null;
     const actions = await catalog.actionsOf(sku).catch(() => []);
     return {
@@ -480,7 +504,8 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       plan: { adsPlan, target, drr, perDay, elasticity: e, elasticityDefault: c.s.defaults.elasticity, sellPrice: price },
       tax, margin: c.s.margin,
       costHistory: (c.costs.history.get(sku) ?? []).slice().reverse(),
-      head: { fact: price ? unitAt(u, price, drr, tax, c.s.margin) : null, minPrice: minPrice(u, adsPlan, target, tax, c.s.margin) },
+      head: { fact: price ? unitAt(uA, price, drr, tax, c.s.margin) : null, minPrice: minPrice(uA, adsPlan, target, tax, c.s.margin) },
+      ads,
       series, weeks,
       charts: charts && { local: charts.series.map((x) => ({ date: x.date, local: x.local })), clusters: charts.clusters, shippedFrom: charts.shippedFrom },
       journal: (await host.journal?.(sku, addDays(q.from, -1), q.to).catch(() => [])) ?? [],
@@ -506,26 +531,28 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
   type Rate = { t: number; sp: number; r: number; o: number; w: number; how: 'sku' | 'wide' | 'shop' | 'none' };
   async function adRates(skus: string[], from: string, to: string, win: number) {
     const fw = await host.funnel(skus, addDays(from, -29), to);
-    const by = new Map<string, { o: number; r: number; sp: number }>(); const shop = new Map<string, { r: number; sp: number }>();
+    const by = new Map<string, { o: number; r: number; sp: number; ar: number }>(); const shop = new Map<string, { r: number; sp: number }>();
     for (const f of fw) {
-      by.set(`${f.sku}|${f.date}`, { o: f.orders, r: f.revenue, sp: f.spendClick });
+      by.set(`${f.sku}|${f.date}`, { o: f.orders, r: f.revenue, sp: f.spendClick, ar: f.adRevenue ?? 0 });
       const x = shop.get(f.date) ?? { r: 0, sp: 0 }; x.r += f.revenue; x.sp += f.spendClick; shop.set(f.date, x);
     }
-    const sum = (sku: string, d: string, n: number) => { const t = { o: 0, r: 0, sp: 0 }; for (let i = 0; i < n; i++) { const x = by.get(`${sku}|${addDays(d, -i)}`); if (x) { t.o += x.o; t.r += x.r; t.sp += x.sp; } } return t; };
+    const sum = (sku: string, d: string, n: number) => { const t = { o: 0, r: 0, sp: 0, ar: 0 }; for (let i = 0; i < n; i++) { const x = by.get(`${sku}|${addDays(d, -i)}`); if (x) { t.o += x.o; t.r += x.r; t.sp += x.sp; t.ar += x.ar; } } return t; };
     const cache = new Map<string, Rate>();
-    const rate = (sku: string, d: string): Rate => {
-      const k = `${sku}|${d}`; const hit = cache.get(k); if (hit) return hit;
-      let w = win, x = sum(sku, d, w), how: Rate['how'] = 'sku';
+    const rate = (sku: string, d: string, wn = win): Rate => {
+      const k = `${sku}|${d}|${wn}`; const hit = cache.get(k); if (hit) return hit;
+      let w = wn, x = sum(sku, d, w), how: Rate['how'] = 'sku';
       if (x.o < 5 && w < 30) { w = 30; x = sum(sku, d, w); how = 'wide'; }
       let v: Rate;
       if (x.o >= 5 && x.r > 0) v = { t: x.sp / x.r, sp: x.sp, r: x.r, o: x.o, w, how };
       else if (x.sp < 0.5) v = { t: 0, sp: 0, r: x.r, o: x.o, w, how: 'none' };
-      else { let r = 0, sp = 0; for (let i = 0; i < win; i++) { const y = shop.get(addDays(d, -i)); if (y) { r += y.r; sp += y.sp; } } v = { t: r ? sp / r : 0, sp, r, o: x.o, w: win, how: 'shop' }; }
+      else { let r = 0, sp = 0; for (let i = 0; i < wn; i++) { const y = shop.get(addDays(d, -i)); if (y) { r += y.r; sp += y.sp; } } v = { t: r ? sp / r : 0, sp, r, o: x.o, w: wn, how: 'shop' }; }
       cache.set(k, v); return v;
     };
     // расход за клики за период — для сверки с отнесённым на заказы
     let spend = 0; for (const f of fw) if (f.date >= from && f.date <= to) spend += f.spendClick;
-    return { rate, spend };
+    // выручка всех заказов товара за день и суммы за окно — для карточки
+    const dayRev = (sku: string, d: string) => by.get(`${sku}|${d}`)?.r ?? 0;
+    return { rate, spend, dayRev, sum };
   }
 
   async function ordersData(from: string, to: string, only?: string, ao: AdsOpt = ADS_DEF) {

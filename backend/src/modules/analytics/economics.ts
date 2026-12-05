@@ -73,11 +73,12 @@ export interface UnitModel {
   shopRate: number; // подписки и прочее, доля выручки
   cost: number; buyout: number;
   buyerRate: number; // оплачено покупателем ÷ цена продажи — доля цены, с которой берётся налог
+  adsBo?: number; // выкуп для рекламы: реклама на проданную штуку = цена × ДРР ÷ выкуп (клики за невыкупленные заказы тоже оплачены); нет — без поправки
 }
 export function unitAt(u: UnitModel, price: number, adsShare: number, tax: TaxPeriod, mc: MarginCfg): Result {
   const m: Money = {
     units: 1, rev: price, comm: price * u.commRate, logi: u.logi, acq: price * u.acqRate, fees: u.fees, ret: u.ret,
-    ads: price * adsShare, adsClick: 0, adsOrder: 0, adsAll: 0, shop: price * u.shopRate, cost: u.cost, bonus: 0, taxBase: price * u.buyerRate,
+    ads: price * adsShare / (u.adsBo || 1), adsClick: 0, adsOrder: 0, adsAll: 0, shop: price * u.shopRate, cost: u.cost, bonus: 0, taxBase: price * u.buyerRate,
   };
   return finish(m, tax, mc);
 }

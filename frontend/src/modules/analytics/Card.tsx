@@ -4,8 +4,8 @@ import type { AnalyticsApi, Basis } from './api';
 import { HeatTable, Metric, derive } from './heat';
 import { Clusters, DayTip, Flows, Legend, MultiPanel } from './charts';
 import UnitCalc from './calc';
-import { unitAt, minPrice as minP, UnitModel } from './econ';
-import { C, Modal, Panel, ProductImg, Seg, Switch, btnP, btnS, dm, fmt, neg, numIn, parse, pc, rub, todayMsk } from './ui';
+import { unitAt, minPrice as minP, maxAds as maxA, UnitModel } from './econ';
+import { C, Modal, Panel, ProductImg, Seg, Switch, addDays, btnP, btnS, dm, fmt, neg, numIn, parse, pc, rub, todayMsk } from './ui';
 
 const n0 = (v: number | null) => fmt(v);
 const SKU_METRICS = (basis: Basis): Metric[] => [
@@ -33,7 +33,8 @@ const SKU_METRICS = (basis: Basis): Metric[] => [
   { g: 'Реклама', k: 'cpo', l: 'Реклама на заказ', f: rub, kind: 'a', up: -1 },
   { g: 'Экономика', k: 'units', l: basis === 'accr' ? 'Начислено, шт' : 'Выкуп (прогноз), шт', f: (v) => fmt(v, 1), kind: 'n', up: 1 },
   { g: 'Экономика', k: 'gross', l: 'Прибыль до рекламы', f: rub, kind: 'm', up: 1, hint: 'к выплате от Ozon − подписки − себестоимость' },
-  { g: 'Экономика', k: 'profit', l: `Прибыль (${basis === 'accr' ? 'по начислениям' : 'по заказам'})`, f: rub, kind: 'm', up: 1, bold: true, hint: 'прибыль до рекламы − вся реклама за день − налог' },
+  { g: 'Экономика', k: 'adsRate', l: 'Реклама по ставке', f: rub, kind: 'm', up: -1, hint: 'клики: выручка заказов дня × ставка товара за окно; оплата за заказ — по заказам дня' },
+  { g: 'Экономика', k: 'profit', l: `Прибыль (${basis === 'accr' ? 'по начислениям' : 'по заказам'})`, f: rub, kind: 'm', up: 1, bold: true, hint: 'прибыль до рекламы − реклама по ставке − налог' },
   { g: 'Экономика', k: 'perUnit', l: 'Прибыль на 1 шт', f: rub, kind: 'a', up: 1, bold: true },
   { g: 'Экономика', k: 'margin', l: 'Маржа', f: (v) => pc(v), kind: 'r', up: 1, bold: true },
 ];
@@ -44,14 +45,17 @@ export default function Card({ api, sku, from, to, basis, onBack, onSelect, prod
   const [err, setErr] = useState('');
   const [ver, setVer] = useState(0);
   const [gran, setGran] = useState<'day' | 'week'>('day');
-  useEffect(() => { let live = true; setErr(''); api.card(sku, { from, to, basis }).then((x) => live && setD({ ...x, _loadedAt: Date.now() })).catch((e) => live && setErr(e.message)); return () => { live = false; }; }, [sku, from, to, basis, ver]);
+  // окно ставки рекламы — общее с вкладкой «Заказы»
+  const [win, setWinS] = useState(() => { const v = Number(localStorage.getItem('analytics.orders.win')); return [7, 14, 30].includes(v) ? v : 14; });
+  const setWin = (w: number) => { localStorage.setItem('analytics.orders.win', String(w)); setWinS(w); };
+  useEffect(() => { let live = true; setErr(''); api.card(sku, { from, to, basis, win }).then((x) => live && setD({ ...x, _loadedAt: Date.now() })).catch((e) => live && setErr(e.message)); return () => { live = false; }; }, [sku, from, to, basis, ver, win]);
   const reload = () => setVer((v) => v + 1);
 
   if (!d) return <Panel><p className="text-sm text-slate-500">{err ? <span className="text-red-700">{err}</span> : 'Загружаю карточку…'}</p></Panel>;
-  return <CardBody key={`${sku}:${d._loadedAt}`} d={d} api={api} sku={sku} basis={basis} gran={gran} setGran={setGran} reload={reload} onBack={onBack} onSelect={onSelect} products={products} />;
+  return <CardBody key={`${sku}:${d._loadedAt}`} d={d} api={api} sku={sku} basis={basis} gran={gran} setGran={setGran} reload={reload} onBack={onBack} onSelect={onSelect} products={products} win={win} setWin={setWin} />;
 }
 
-function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect, products }: any) {
+function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect, products, win, setWin }: any) {
   const pr = d.price; const m = d.model;
   const sell = d.plan.sellPrice as number;
   const [f, setF] = useState({ price: String(pr?.price ?? ''), old: String(pr?.oldPrice ?? ''), limit: String(pr?.minPrice ?? ''), vat: pr?.vat ?? 0, cost: String(m.cost ?? ''), costToOzon: true, adsPlan: String(Math.round(d.plan.adsPlan * 1000) / 10), target: String(d.plan.target) });
@@ -59,7 +63,9 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
   const [confirm, setConfirm] = useState<null | { title: string; lines: [string, string][]; run: () => Promise<void> }>(null);
   const [busy, setBusy] = useState(false); const [msg, setMsg] = useState('');
 
-  const um: UnitModel = { ...m, cost: parse(f.cost) ?? m.cost ?? 0 };
+  // реклама на проданную штуку = цена × ДРР ÷ выкуп — во всех расчётах карточки
+  const um: UnitModel = { ...m, cost: parse(f.cost) ?? m.cost ?? 0, adsBo: m.buyout };
+  const boTxt = m.buyout < 0.995 ? ` ÷ выкуп ${pc(m.buyout, 0)}` : '';
   const adsPlan = (parse(f.adsPlan) ?? 0) / 100, target = parse(f.target) ?? d.plan.target;
   const t = d.tax, mc = d.margin;
   const e = d.plan.elasticity ?? d.plan.elasticityDefault;
@@ -129,14 +135,15 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
         <div className="flex-1 grid grid-cols-3 lg:grid-cols-6 gap-4">
           {[
             ['Цена продажи', rub(sell), (m.site7 ?? m.site) ? `на сайте ${rub(m.site7 ?? m.site)} · −${pc(1 - (m.site7 ?? m.site) / sell, 0)} (7 дн.)` : 'на сайте —'],
-            ['Прибыль на 1 шт', rub(fact?.profit), `факт. реклама ${pc(d.plan.drr, 0)}`, neg(fact?.profit)],
+            ['Прибыль на 1 шт', rub(fact?.profit), `реклама ${pc(d.plan.drr, 1)} · ставка ${d.ads.w} дн.${boTxt}`, neg(fact?.profit)],
             ['Маржа', pc(fact?.margin), `цель ${target}%`, fact?.margin != null && fact.margin * 100 < target ? 'text-red-700' : ''],
-            ['Мин. цена', rub(minP(um, adsPlan, target, t, mc)), `маржа ${target}%, реклама ${pc(adsPlan, 0)}`],
+            ['Мин. цена', rub(minP(um, adsPlan, target, t, mc)), `маржа ${target}%, реклама ${pc(adsPlan, 0)}${boTxt}`],
             ['Заказов в день', fmt(perDay, perDay < 10 ? 1 : 0), orgShare != null ? `органика ${pc(orgShare, 0)}` : ''],
             ['Остаток FBO', stockNow != null ? `${fmt(stockNow)} шт` : '—', stockNow != null && perDay ? `на ${fmt(stockNow / perDay, 1)} дн.` : ''],
           ].map(([l, v, h, c]) => <div key={l}><div className="text-[11px] text-slate-500">{l}</div><div className={clsx('font-mono tabular-nums font-semibold text-lg', c)}>{v}</div><div className="text-[11px] text-slate-500">{h}</div></div>)}
         </div>
       </section>
+      <AdsPanel a={d.ads} um={um} sell={sell} t={t} mc={mc} target={target} win={win} setWin={setWin} />
       {m.costSource !== 'manual' && <p className="text-sm bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-2.5">{m.costSource === 'ozon' ? `Себестоимость не введена — в расчётах взята из Ozon (${rub(m.cost)}). Введите свою в блоке «Цена и параметры».` : 'Себестоимость не задана — прибыль завышена. Введите её в блоке «Цена и параметры».'}</p>}
 
       {/* Решение: параметры + сценарии */}
@@ -167,12 +174,12 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
             <tbody>
               {([
                 ['Цена продажи', (u: any) => u.price, 1], ['Цена на сайте (прогноз)', (u: any) => ((m.site7 ?? m.site) && sell ? u.price * (m.site7 ?? m.site) / sell : null)], [`Комиссия ${pc(m.commRate, 0)}`, (u: any) => -u.comm], ['Логистика', (u: any) => -u.logi],
-                ['Эквайринг', (u: any) => -u.acq], ['Хранение, сборы, возвраты', (u: any) => -(u.fees + u.ret)], ['К выплате от Ozon', (u: any) => u.payout, 1], [`Реклама (план ${pc(adsPlan, 0)})`, (u: any) => -u.ads],
+                ['Эквайринг', (u: any) => -u.acq], ['Хранение, сборы, возвраты', (u: any) => -(u.fees + u.ret)], ['К выплате от Ozon', (u: any) => u.payout, 1], [`Реклама (план ${pc(adsPlan, 0)}${boTxt})`, (u: any) => -u.ads],
                 ['Подписки и прочее', (u: any) => -u.shop], ['Налог', (u: any) => -u.tax], ['Себестоимость', (u: any) => -u.cost], ['Прибыль / шт · план', (u: any) => u.profit, 1],
               ] as [string, (u: any) => number | null, number?][]).map(([l, fn, b]) => (
                 <tr key={l} className={clsx('border-t border-slate-100', b && 'font-semibold')}><td className="py-1.5 pr-4 whitespace-nowrap">{l}</td>
                   {scen.map(([k, p], i) => { const u = p ? unitAt(um, p, adsPlan, t, mc) : null; const v = u ? fn(u) : null; return <td key={k} className={clsx('text-right px-3 font-mono tabular-nums', i === 0 && 'bg-slate-50', neg(v))}>{rub(v, v != null && Math.abs(v) < 20 ? 1 : 0)}</td>; })}</tr>))}
-              <tr className="border-t border-slate-100 font-semibold"><td className="py-1.5">{`Прибыль / шт · факт реклама ${pc(d.plan.drr, 0)}`}</td>{scen.map(([k, p], i) => { const v = p ? unitAt(um, p, d.plan.drr, t, mc).profit : null; return <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50', neg(v))}>{rub(v)}</td>; })}</tr>
+              <tr className="border-t border-slate-100 font-semibold"><td className="py-1.5">{`Прибыль / шт · факт: ставка ${pc(d.plan.drr, 1)} (${d.ads.w} дн.)`}</td>{scen.map(([k, p], i) => { const v = p ? unitAt(um, p, d.plan.drr, t, mc).profit : null; return <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50', neg(v))}>{rub(v)}</td>; })}</tr>
               <tr className="border-t border-slate-100"><td className="py-1.5">Маржа · план</td>{scen.map(([k, p], i) => { const v = p ? unitAt(um, p, adsPlan, t, mc).margin : null; return <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50', v != null && v * 100 < target && 'text-red-700')}>{pc(v)}</td>; })}</tr>
               <tr className="border-t-2 border-slate-200"><td className="py-1.5">Заказов в день (прогноз)</td>{scen.map(([k, p], i) => <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50')}>{p ? fmt(demand(p), perDay < 10 ? 1 : 0) : '—'}</td>)}</tr>
               <tr className="border-t border-slate-100 font-semibold"><td className="py-1.5">Прибыль в день (план)</td>{scen.map(([k, p], i) => { const v = p ? demand(p) * m.buyout * unitAt(um, p, adsPlan, t, mc).profit : null; return <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50 rounded-b-lg', neg(v))}>{rub(v)}</td>; })}</tr>
@@ -229,7 +236,8 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
           { t: 'Скидка Ozon, % (линия) · цена для покупателя, ₽ (столбцы)', h: 100, lines: [{ v: (r) => (r.disc != null ? r.disc * 100 : null), c: C.fg }], zero: false, f: (v) => `${fmt(v, 1)}%`, right: { v: (r) => r.site, c: C.fbo, op: 0.25, f: (v) => rub(v) } },
           ...(d.charts ? [{ t: 'Локальные заказы, % (5 дней)', h: 70, lines: [{ v: (r: any) => r.local, c: C.fbo }], zero: false, f: (v: number) => `${fmt(v)}%` }] : []),
         ]} />
-        <p className="text-[11px] text-slate-500 mt-1">Органика = всего − реклама. <b>Прибыль за день</b> = {basis === 'accr' ? 'начисленные шт' : `заказы × выкуп ${pc(m.buyout, 0)}`} × прибыль на 1 шт до рекламы − вся реклама за день − налог. Та же цифра, что строка «Прибыль» в таблице ниже.</p>
+        <p className="text-[11px] text-slate-500 mt-1">Органика = всего − реклама. <b>Прибыль за день</b> = {basis === 'accr' ? 'начисленные шт' : `заказы × выкуп ${pc(m.buyout, 0)}`} × прибыль на 1 шт до рекламы − реклама по ставке − налог. Клики за день = выручка заказов дня × ставка товара за {d.ads.win} дн., поэтому прибыль не прыгает от того, в какой день списался расход; оплата за заказ — по заказам дня. Та же цифра, что строка «Прибыль» в таблице ниже.
+          {Math.abs(d.ads.period.alloc - d.ads.period.spend) >= 1 && <> За период клики по ставке — {rub(d.ads.period.alloc)}, фактически списано {rub(d.ads.period.spend)}: разница <b className={neg(d.ads.period.alloc - d.ads.period.spend)}>{rub(d.ads.period.alloc - d.ads.period.spend)}</b> — время между кликом и заказом ({d.ads.period.alloc < d.ads.period.spend ? 'реклама дорожала или в окно попали дни с большой выручкой' : 'реклама дешевела'}). В итоге магазина она во «вне заказов» на вкладке «Заказы».</>}</p>
       </Panel>
       {d.charts && <div className="grid lg:grid-cols-2 gap-4">
         <Panel title="Кластеры: заказы и остаток FBO" right={<Legend items={[[C.fbo, 'свой кластер'], [C.fbs, 'из другого'], [C.stock, 'остаток'], [C.sup, 'поставка']]} />}><Clusters clusters={d.charts.clusters} dates={(d.series as any[]).map((x) => x.key)} /></Panel>
@@ -254,6 +262,53 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
   );
 }
 
+// Реклама товара: ставка за окно (общее с «Заказами»), из чего сложилась, сколько на 1 заказ и на 1 продажу, сколько можно тратить
+function AdsPanel({ a, um, sell, t, mc, target, win, setWin }: { a: any; um: UnitModel; sell: number; t: any; mc: any; target: number; win: number; setWin: (w: number) => void }) {
+  const bo = um.adsBo ?? 1;
+  const max = sell ? maxA(um, sell, target, t, mc) : null;
+  const perOrder = sell * a.rate;
+  const row = (l: string, v: string, h?: string, b?: boolean) => (
+    <div className={clsx('flex justify-between gap-4 py-1', b && 'font-semibold border-t border-slate-200 mt-1 pt-1.5')}><span>{l}{h && <span className="block text-[11px] text-slate-400 font-normal">{h}</span>}</span><span className="font-mono tabular-nums text-right whitespace-nowrap">{v}</span></div>);
+  const cap = 'text-[11px] uppercase tracking-wider text-brand-700 font-semibold mb-1';
+  return (
+    <Panel title="Реклама товара" right={<span className="inline-flex items-center gap-2 text-xs text-slate-500" title="За сколько дней до последнего дня периода считать ставку. Общее с вкладкой «Заказы»">окно
+      <Seg value={String(win)} options={[['7', '7 дн.'], ['14', '14 дн.'], ['30', '30 дн.']]} onChange={(v) => setWin(Number(v))} label="Окно ставки рекламы" /></span>}>
+      <div className="grid lg:grid-cols-3 gap-6 text-[13px]">
+        <div>
+          <div className={cap}>Ставка за {a.w} дн. · {dm(addDays(a.to, -(a.w - 1)))}–{dm(a.to)}{a.how === 'wide' ? ' (мало заказов — 30 дн.)' : a.how === 'shop' ? ' (ставка магазина)' : ''}</div>
+          {row('Выручка всех заказов', rub(a.rev), `${fmt(a.orders)} заказов: реклама + органика`)}
+          {row('Клики', rub(a.click), `ставка ${rub(a.click)} ÷ ${rub(a.rev)} = ${pc(a.clickRate, 1)}`)}
+          {row('Оплата за заказ', rub(a.cpo), `ставка ${pc(a.cpoRate, 1)} · точно по заказам`)}
+          {row('Ставка рекламы товара', pc(a.rate, 1), 'от цены каждого заказа', true)}
+        </div>
+        <div>
+          <div className={cap}>На 1 штуку при цене {rub(sell)}</div>
+          {row('На 1 заказ', rub(perOrder), `${rub(sell)} × ${pc(a.rate, 1)}`)}
+          {row('Выкуп', pc(bo, 0), bo < 0.995 ? 'реклама за невыкупленные заказы ложится на выкупленные' : 'почти всё выкупается — поправки нет')}
+          {row('На 1 продажу', rub(perOrder / bo), bo < 0.995 ? `${rub(perOrder)} ÷ ${pc(bo, 0)}` : 'то же, что на заказ', true)}
+          {row(`Можно тратить при марже ${target}%`, max == null ? 'недостижимо' : pc(max, 1), max == null ? 'маржа не набирается даже без рекламы' : `${max >= a.rate ? 'запас' : 'перерасход'} ${pc(Math.abs(max - a.rate), 1)} к текущей ставке`)}
+        </div>
+        <div>
+          <div className={cap}>Справочно: сама реклама</div>
+          {row('ДРР по РК', pc(a.drrRk, 1), 'клики ÷ выручка рекламных заказов')}
+          {row('Доля рекламной выручки', pc(a.adShare, 0), a.adShare != null ? `органика ${pc(1 - a.adShare, 0)}` : '')}
+          {row('Ставка по кликам', pc(a.clickRate, 1), a.drrRk != null && a.adShare != null ? `= ${pc(a.drrRk, 1)} × ${pc(a.adShare, 0)}` : '')}
+        </div>
+      </div>
+      <div className="mt-4 overflow-x-auto">
+        <table className="text-[12.5px] min-w-[620px]">
+          <thead><tr className="text-[11px] text-slate-500">{['Окно', 'Клики', 'Оплата за заказ', 'Ставка', 'Реклама на 1 продажу', 'Прибыль на 1 шт'].map((h, i) => <th key={h} className={clsx('font-medium px-3 py-1', i ? 'text-right' : 'text-left pl-0')}>{h}</th>)}</tr></thead>
+          <tbody>{[7, 14, 30].map((w) => { const x = a.byWin[w]; const u = sell ? unitAt(um, sell, x.rate, t, mc) : null; return (
+            <tr key={w} className={clsx('border-t border-slate-100', w === win && 'font-semibold bg-slate-50')}>
+              <td className="px-3 pl-0 py-1">{w} дн.{x.how === 'wide' ? <span className="text-[11px] text-slate-400 font-normal"> (мало заказов → 30)</span> : null}</td>
+              <td className="px-3 text-right font-mono">{pc(x.clickRate, 1)}</td><td className="px-3 text-right font-mono">{pc(x.cpoRate, 1)}</td><td className="px-3 text-right font-mono">{pc(x.rate, 1)}</td>
+              <td className="px-3 text-right font-mono">{rub(sell * x.rate / bo)}</td><td className={clsx('px-3 text-right font-mono', neg(u?.profit))}>{rub(u?.profit)}</td></tr>); })}</tbody>
+        </table>
+        <p className="text-[11px] text-slate-500 mt-1.5">Ставка = расход на рекламу товара за окно ÷ выручка всех его заказов (и рекламных, и органических) — так каждый заказ получает долю рекламы пропорционально цене. 7 дн. быстро реагирует на смену ставок, 30 дн. дольше помнит распродажи и старые ставки.</p>
+      </div>
+    </Panel>
+  );
+}
 function ActionBox({ a, um, adsPlan, t, mc, target, onToggle, onPrice }: { a: any; um: UnitModel; adsPlan: number; t: any; mc: any; target: number; onToggle: (on: boolean, price: number | null) => void; onPrice: (p: number) => void }) {
   const [v, setV] = useState(String(a.price ?? a.max ?? ''));
   const p = parse(v); const u = p ? unitAt(um, p, adsPlan, t, mc) : null;

@@ -3,7 +3,8 @@ export type TaxMode = 'usn6' | 'usn15' | 'usnvat' | 'osno';
 export interface TaxPeriod { from: string; mode: TaxMode; rate: number; vat: number; profitTax: number }
 export interface MarginCfg { mode: 'price' | 'payout' | 'roi'; afterTax: boolean; target: number }
 // buyerRate — оплачено покупателем ÷ цена продажи: налог берётся с оплаты покупателя, баллы за скидки в базу не входят
-export interface UnitModel { commRate: number; logi: number; ret: number; fees: number; acqRate: number; shopRate: number; cost: number; buyout: number; buyerRate?: number }
+// adsBo — выкуп для рекламы: реклама на проданную штуку = цена × ДРР ÷ выкуп (как на сервере)
+export interface UnitModel { commRate: number; logi: number; ret: number; fees: number; acqRate: number; shopRate: number; cost: number; buyout: number; buyerRate?: number; adsBo?: number }
 
 export function taxOf(t: TaxPeriod, base: number, pre: number, services: number): number {
   const rev = base;
@@ -17,7 +18,7 @@ export function taxOf(t: TaxPeriod, base: number, pre: number, services: number)
 }
 export interface Unit { price: number; comm: number; logi: number; acq: number; fees: number; ret: number; shop: number; ads: number; cost: number; payout: number; tax: number; pre: number; net: number; profit: number; margin: number | null }
 export function unitAt(u: UnitModel, price: number, ads: number, t: TaxPeriod, mc: MarginCfg): Unit {
-  const comm = price * u.commRate, acq = price * u.acqRate, shop = price * u.shopRate, adsR = price * ads;
+  const comm = price * u.commRate, acq = price * u.acqRate, shop = price * u.shopRate, adsR = price * ads / (u.adsBo || 1);
   const payout = price - comm - u.logi - acq - u.fees - u.ret;
   const pre = payout - shop - u.cost - adsR;
   const tax = taxOf(t, price * (u.buyerRate ?? 1), pre, comm + u.logi + acq + u.fees + u.ret + adsR + shop);

@@ -12,6 +12,7 @@ export interface FunnelDay {
   position: number | null;
   adViews: number; adClicks: number; adCarts: number; adOrders: number;
   spendClick: number; // расход на клики, ₽
+  adRevenue?: number; // выручка заказов, засчитанных рекламе за клики (статистика РК), ₽ — для справочного «ДРР по РК»
 }
 
 export interface ProductRef { sku: string; offerId: string | null; name: string }
