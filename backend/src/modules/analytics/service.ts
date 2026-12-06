@@ -220,8 +220,16 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     return o;
   };
 
+  // Корзина с кликами по ставке товара: прибыль, налог и маржа пересчитываются, метрики рекламы (расход, ДРР, цена клика) — по факту списаний
+  const MK = Object.keys(zeroMoney()) as (keyof Money)[];
+  function withClicks(c: Ctx, b: Bucket, alloc: number): Bucket {
+    const m = Object.fromEntries(MK.map((k) => [k, b[k]])) as unknown as Money; m.ads = m.ads - m.adsClick + alloc;
+    const r = finish(m, taxFor(c.s.tax, b.dates[0]), c.s.margin);
+    return Object.assign({}, b, { gross: r.gross, pre: r.pre, tax: r.tax, net: r.net, profit: r.profit, margin: r.margin, perUnit: r.perUnit, adsRate: alloc + b.adsOrder + b.adsAll, adsClickRate: alloc });
+  }
+
   // ───────── Сводка магазина ─────────
-  async function summary(q: { from: string; to: string; gran: 'day' | 'week' | 'month'; basis: Basis; scheme: Scheme; month?: string }) {
+  async function summary(q: { from: string; to: string; gran: 'day' | 'week' | 'month'; basis: Basis; scheme: Scheme; month?: string; win?: number }) {
     const today = todayMsk();
     // итог — за календарный месяц (month) или за выбранный период; сравнение — с прошлым месяцем
     // (если период — целый месяц или его начало) или с таким же числом дней до периода
@@ -253,10 +261,27 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const ozon = ozonGroups(c, m0, mEnd, q.basis);
     const schemes = q.scheme === 'all' ? { FBO: pack(one(m0, mEnd, q.basis, 'FBO')), FBS: pack(one(m0, mEnd, q.basis, 'FBS')) } : null;
     const days = dateRange(q.from, q.to);
+    // «По заказам»: клики идут за заказами — выручка заказов дня × ставка товара за окно (как в «Заказах» и Карточке).
+    // Итог периода и «Куда уходят деньги» — по-прежнему сколько списано (сверка с Ozon); клики там делятся на «на заказы» и «разницу по времени».
+    // «По начислениям» — без изменений: факт по дате списания.
+    let rate = (b: Bucket) => b; let adsSplit: { win: number; alloc: number; click: number; resid: number } | null = null;
+    if (q.basis === 'orders') {
+      const win = q.win ?? ADS_DEF.win;
+      const ar = await adRates(all, [q.from, m0].sort()[0], [q.to, mEnd].sort().reverse()[0], win);
+      const clickDay = (d: string) => all.reduce((a, s) => a + ar.dayRev(s, d) * ar.rate(s, d).t * c.share(s), 0);
+      rate = (b) => withClicks(c, b, b.dates.reduce((a, d) => a + clickDay(d), 0));
+      const alloc = dateRange(m0, mEnd).reduce((a, d) => a + clickDay(d), 0);
+      adsSplit = { win, alloc: round(alloc), click: round(cur.adsClick), resid: round(alloc - cur.adsClick) };
+      const g = ozon?.groups.find((x: any) => x.key === 'ads');
+      const i = g ? g.lines.findIndex((l: any) => l.key === 'click') : -1;
+      if (g && i >= 0) g.lines.splice(i, 1,
+        { key: 'clickRate', label: `Оплата за клик — на заказы периода (ставка ${win} дн.)`, amount: -alloc, note: 'выручка заказов × ставка товара' },
+        { key: 'clickTiming', label: 'Оплата за клик — разница по времени', amount: alloc - cur.adsClick, note: 'клики периода, не отнесённые к его заказам' });
+    }
     return {
-      month: { key: q.month ?? m0.slice(0, 7), from: m0, to: mEnd, prevFrom: pm0, prevTo: pmEnd, days: dateRange(m0, mEnd).length, cur: pack(cur), prev: pack(prev), schemes, breakdown, ozon },
-      daily: bucketize(c, days, q.basis, 'day', all, true).map(pack),
-      buckets: bucketize(c, days, q.basis, q.gran, all, true).map(pack),
+      month: { key: q.month ?? m0.slice(0, 7), from: m0, to: mEnd, prevFrom: pm0, prevTo: pmEnd, days: dateRange(m0, mEnd).length, cur: pack(cur), prev: pack(prev), schemes, breakdown, ozon, adsSplit },
+      daily: bucketize(c, days, q.basis, 'day', all, true).map(rate).map(pack),
+      buckets: bucketize(c, days, q.basis, q.gran, all, true).map(rate).map(pack),
       shopFees: shopFeeList(c, m0, mEnd),
       sync: sync.status(), perf: !!host.perfReport, marginCfg: c.s.margin, // база маржи — для подсказки «как считается»
     };
@@ -456,14 +481,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const wkFrom = addDays(q.to, -59);
     const ar = await adRates(c.skus, [q.from, wkFrom].sort()[0], q.to, win);
     const clickOf = (d: string) => ar.dayRev(sku, d) * ar.rate(sku, d).t;
-    // прибыль корзины — с кликами по ставке; метрики рекламы (расход, цена клика, ДРР) остаются по факту списаний
-    const MK = Object.keys(zeroMoney()) as (keyof Money)[];
-    const byRate = (b: Bucket): Bucket => {
-      const alloc = b.dates.reduce((a, d) => a + clickOf(d), 0);
-      const m = Object.fromEntries(MK.map((k) => [k, b[k]])) as unknown as Money; m.ads = m.ads - m.adsClick + alloc;
-      const r = finish(m, taxFor(c.s.tax, b.dates[0]), c.s.margin);
-      return Object.assign({}, b, { gross: r.gross, pre: r.pre, tax: r.tax, net: r.net, profit: r.profit, margin: r.margin, perUnit: r.perUnit, adsRate: alloc + b.adsOrder, adsClickRate: alloc });
-    };
+    const byRate = (b: Bucket) => withClicks(c, b, b.dates.reduce((a, d) => a + clickOf(d), 0));
     const p = c.products.find((x) => x.sku === sku);
     if (!p) throw new Error(`Товар ${sku} не найден`);
     const pr = p.offerId ? c.prices.get(p.offerId) ?? null : null;

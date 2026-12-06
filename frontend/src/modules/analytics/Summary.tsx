@@ -15,14 +15,18 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
   // раскрытые строки «Куда уходят деньги»
   const [open, setOpen] = useState<Set<string>>(new Set());
   const toggle = (k: string) => setOpen((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  // окно ставки рекламы — общее с «Заказами» и Карточкой (нужно только «по заказам»)
+  const [win, setWinS] = useState(() => { const v = Number(localStorage.getItem('analytics.orders.win')); return [7, 14, 30].includes(v) ? v : 14; });
+  const setWin = (w: number) => { localStorage.setItem('analytics.orders.win', String(w)); setWinS(w); };
   useEffect(() => {
     let live = true; setBusy(true); setErr('');
-    api.summary({ from, to, gran, basis, scheme }).then((d) => live && setData(d)).catch((e) => live && setErr(e.message)).finally(() => live && setBusy(false));
+    api.summary({ from, to, gran, basis, scheme, win }).then((d) => live && setData(d)).catch((e) => live && setErr(e.message)).finally(() => live && setBusy(false));
     return () => { live = false; };
-  }, [from, to, gran, basis, scheme]);
+  }, [from, to, gran, basis, scheme, win]);
 
   if (!data) return <Panel><p className="text-sm text-slate-500">{err ? <span className="text-red-700">{err}</span> : 'Считаю… Первый раз модуль загружает начисления Ozon за 4 месяца — это может занять пару минут.'}</p></Panel>;
   const M = derive(data.month.cur), P = derive(data.month.prev);
+  const split = data.month.adsSplit as null | { win: number; alloc: number; click: number; resid: number };
   const d = (k: string, up: 1 | -1 | 0) => {
     const c = M[k], p = P[k]; if (c == null || p == null || !p) return null;
     const norm = M.days !== P.days ? [c / M.days, p / P.days] : [c, p];
@@ -33,9 +37,9 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
     ['Заказы', 'orders', fmt(M.orders), 1, `органика ${pc(M.orgShare, 0)}`],
     ['Выручка', 'rev', kr(M.rev), 1, `${fmt(M.units)} шт ${basis === 'accr' ? 'начислено' : 'выкуп (прогноз)'}`],
     ['К выплате от Ozon', 'payout', kr(M.payout), 1, `${pc(M.payout / M.rev, 0)} от выручки`],
-    ['Реклама', 'ads', kr(M.ads), -1, `ДРР ${pc(M.drr)}`],
+    ['Реклама', 'ads', kr(M.ads), -1, split ? <span title={`Клики: на заказы периода по ставке товара за ${split.win} дн. и разница по времени — клики периода, не отнесённые к его заказам`}>клики на заказы {kr(split.alloc)} · разница {kr(split.resid)}</span> : `ДРР ${pc(M.drr)}`],
     ['Налоги', 'tax', kr(M.tax), 0, `с оплаты покупателей ${kr(M.taxBase)}`],
-    ['Чистая прибыль', 'net', kr(M.net), 1, <>маржа <MarginHint m={M} cfg={data.marginCfg} /> {pc(M.margin)}</>],
+    ['Чистая прибыль', 'net', kr(M.net), 1, <>маржа <MarginHint m={M} cfg={data.marginCfg} split={split} /> {pc(M.margin)}</>],
   ];
   // «Куда уходят деньги» — группы статей как в отчёте Ozon (сервер: month.ozon)
   const oz = data.month.ozon;
@@ -67,6 +71,8 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
           <h2 className="font-semibold text-[17px] mr-2">Итог за период</h2>
           <Seg value={scheme} options={[['all', 'FBO + FBS'], ['FBO', 'FBO'], ['FBS', 'FBS']]} onChange={onScheme} label="Схема" />
           <span title="По заказам — сразу: заказы × выкуп. По начислениям — факт Ozon по дате начисления, приходит с задержкой."><Seg value={basis} options={[['orders', 'По заказам'], ['accr', 'По начислениям']]} onChange={onBasis} label="База" /></span>
+          {basis === 'orders' && <span className="inline-flex items-center gap-1.5 text-xs text-slate-500" title="Клики за день = выручка заказов дня × ставка товара за окно (расход на рекламу товара ÷ выручка всех его заказов). Общее с «Заказами» и Карточкой">окно рекламы
+            <Seg value={String(win)} options={[['7', '7 дн.'], ['14', '14 дн.'], ['30', '30 дн.']]} onChange={(v) => setWin(Number(v))} label="Окно ставки рекламы" /></span>}
           <span className="w-px h-6 bg-slate-200 mx-1" aria-hidden="true" />
           <PeriodPicker from={from} to={to} onChange={onPeriod} />
           {data.month.prevFrom && <span className="ml-auto text-xs text-slate-500">к прошлому периоду: {dm(data.month.prevFrom)} — {dm(data.month.prevTo)}{M.days !== P.days ? ' · по среднему в день' : ''}</span>}
@@ -126,11 +132,11 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
         <MultiPanel series={daily} panels={[
           { t: 'Чистая прибыль, ₽', h: 150, stack: [{ v: (r) => r.net, c: (v) => (v < 0 ? C.neg : C.pos) }], f: (v) => rub(v) },
           { t: 'Заказы, шт · реклама + органика', h: 110, stack: [{ v: (r) => r.adOrders, c: C.ad }, { v: (r) => r.org, c: C.org }] },
-          { t: 'Реклама, ₽ (столбцы) · ДРР, % (линия)', h: 100, lines: [{ v: (r) => (r.drr != null ? r.drr * 100 : null), c: C.fg }], zero: false, f: (v) => `${fmt(v, 1)}%`, right: { v: (r) => r.ads, c: C.ad, op: 0.3, f: (v) => rub(v) } },
+          { t: split ? `Реклама по ставке ${split.win} дн., ₽ (столбцы) · ДРР, % (линия)` : 'Реклама, ₽ (столбцы) · ДРР, % (линия)', h: 100, lines: [{ v: (r) => { const a = r.adsRate ?? r.ads; return r.ordRev ? a / r.ordRev * 100 : null; }, c: C.fg }], zero: false, f: (v) => `${fmt(v, 1)}%`, right: { v: (r) => r.adsRate ?? r.ads, c: C.ad, op: 0.3, f: (v) => rub(v) } },
         ]} tip={(r) => (
           <div className="px-3.5 py-2.5 grid grid-cols-[1fr_auto] gap-y-0.5">
             <span className="col-span-2 font-semibold mb-1">{dm(r.key)}</span>
-            {[['Заказы', fmt(r.orders)], ['Выручка', rub(r.rev)], ['К выплате', rub(r.payout)], ['Реклама', rub(r.ads)], ['Себестоимость', rub(r.cost)], ['Налоги', rub(r.tax)], ['Чистая прибыль', rub(r.net)], ['Маржа', pc(r.margin)]].map(([l, v]) => <Fragment key={l}><span className="text-slate-500">{l}</span><span className="font-mono text-right">{v}</span></Fragment>)}
+            {[['Заказы', fmt(r.orders)], ['Выручка', rub(r.rev)], ['К выплате', rub(r.payout)], ...(r.adsRate != null ? [['Реклама по ставке', rub(r.adsRate)], ['Реклама списано', rub(r.ads)]] : [['Реклама', rub(r.ads)]]), ['Себестоимость', rub(r.cost)], ['Налоги', rub(r.tax)], ['Чистая прибыль', rub(r.net)], ['Маржа', pc(r.margin)]].map(([l, v]) => <Fragment key={l}><span className="text-slate-500">{l}</span><span className="font-mono text-right">{v}</span></Fragment>)}
           </div>
         )} />
       </Panel>
@@ -142,13 +148,13 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
         </div>
         <HeatTable rows={rows} metrics={metrics} gran={gran} />
       </section>
-      <p className="text-[11px] text-slate-500">Период таблицы и графика: {dm(from)}–{dm(to)}. {basis === 'orders' ? 'По заказам — прогноз: заказы × выкуп × затраты на 1 шт по начислениям последних 28 дней.' : 'По начислениям — факт Ozon по дате начисления (доставка ≈ через 3 дня после заказа).'} Реклама — по дате расхода.</p>
+      <p className="text-[11px] text-slate-500">Период таблицы и графика: {dm(from)}–{dm(to)}. {basis === 'orders' ? 'По заказам — прогноз: заказы × выкуп × затраты на 1 шт по начислениям последних 28 дней.' : 'По начислениям — факт Ozon по дате начисления (доставка ≈ через 3 дня после заказа).'} {basis === 'orders' ? ` Клики — за заказами дня: выручка заказов × ставка товара за ${win} дн.; прибыль по дням не прыгает от дня списания. Сумма прибыли по дням отличается от итога на «разницу по времени»${split ? ` (${rub(split.resid)})` : ''}. Метрики рекламы в таблице — по факту списаний.` : ' Реклама — по дате расхода.'}</p>
     </div>
   );
 }
 
 // «Маржа (?)»: при наведении или фокусе — расчёт построчно, от выручки до прибыли и базы маржи из настроек
-function MarginHint({ m, cfg }: { m: any; cfg?: { mode: 'roi' | 'price' | 'payout'; afterTax: boolean } }) {
+function MarginHint({ m, cfg, split }: { m: any; cfg?: { mode: 'roi' | 'price' | 'payout'; afterTax: boolean }; split?: { win: number; alloc: number; resid: number } | null }) {
   const id = useId();
   const mode = cfg?.mode ?? 'roi', afterTax = cfg?.afterTax ?? true;
   const profit = afterTax ? m.net : m.pre;
@@ -157,7 +163,9 @@ function MarginHint({ m, cfg }: { m: any; cfg?: { mode: 'roi' | 'price' | 'payou
   const L: [string, number, 'line' | 'sum' | 'total'][] = [
     ['Выручка', m.rev, 'line'], ['Комиссия Ozon', -m.comm, 'line'], ['Логистика и доставка', -m.logi, 'line'], ['Эквайринг', -m.acq, 'line'], ['Сборы Ozon по товарам', -m.fees, 'line'], ['Возвраты и невыкупы', -m.ret, 'line'],
     ['= К выплате от Ozon', m.payout, 'sum'], ['Подписки и расходы магазина', -m.shop, 'line'], ['Себестоимость', -m.cost, 'line'],
-    ['= Прибыль до рекламы', m.gross, 'sum'], [`Реклама${m.adsClick || m.adsOrder || m.adsAll ? ` (клики ${rub(m.adsClick)}, за заказ ${rub(m.adsOrder + m.adsAll)})` : ''}`, -m.ads, 'line'],
+    ['= Прибыль до рекламы', m.gross, 'sum'],
+    ...(split ? [[`Клики — на заказы (ставка ${split.win} дн.)`, -split.alloc, 'line'], ['Оплата за заказ и прочая реклама', -(m.ads - m.adsClick), 'line'], ['= Прибыль заказов периода', m.gross - split.alloc - (m.ads - m.adsClick), 'sum'], ['Клики — разница по времени', split.resid, 'line']] as [string, number, 'line' | 'sum' | 'total'][]
+      : [[`Реклама${m.adsClick || m.adsOrder || m.adsAll ? ` (клики ${rub(m.adsClick)}, за заказ ${rub(m.adsOrder + m.adsAll)})` : ''}`, -m.ads, 'line']] as [string, number, 'line' | 'sum' | 'total'][]),
     ['= Прибыль до налога', m.pre, 'sum'], ['Налог', -m.tax, 'line'], ['= Чистая прибыль', m.net, 'total'],
   ];
   return (
@@ -169,7 +177,7 @@ function MarginHint({ m, cfg }: { m: any; cfg?: { mode: 'roi' | 'price' | 'payou
         <span className="block font-semibold text-slate-900 mb-1.5">Как считается маржа</span>
         {L.filter(([, v, k]) => k !== 'line' || Math.abs(v) >= 0.5).map(([l, v, k]) => (
           <span key={l} className={clsx('flex justify-between gap-3 py-[2px]', k !== 'line' && 'border-t border-slate-100 mt-0.5 pt-1 font-semibold', k === 'total' && 'text-slate-900')}>
-            <span className={clsx(k === 'line' && 'pl-3 text-slate-600')}>{k === 'line' && v < 0 ? '− ' : ''}{l}</span>
+            <span className={clsx(k === 'line' && 'pl-3 text-slate-600')}>{k === 'line' && v < 0 ? '− ' : k === 'line' && v > 0 && l.startsWith('Клики — разница') ? '+ ' : ''}{l}</span>
             <span className={clsx('font-mono whitespace-nowrap', v < 0 && 'text-red-700')}>{rub(k === 'line' ? Math.abs(v) : v)}</span></span>))}
         <span className="block mt-2 pt-2 border-t-2 border-slate-200">
           <span className="flex justify-between gap-3 font-semibold text-slate-900"><span>Маржа = {afterTax ? 'чистая прибыль' : 'прибыль до налога'} ÷ {baseL}</span><span className="font-mono">{pc(base > 0 ? profit / base : null)}</span></span>
