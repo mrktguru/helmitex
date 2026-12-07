@@ -15,6 +15,8 @@ export interface XdockSku {
 }
 export type Scheme = 'all' | 'FBO' | 'FBS';
 const round = (x: number, k = 2) => Math.round(x * 10 ** k) / 10 ** k;
+// Даты смены правил начислений Ozon: окно модели затрат не переходит через них (01.12.2026 — отмена баллов за скидки, новая комиссия)
+const RULES_FROM = ['2026-12-01'];
 const dim = (d: string) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7), 0)).getUTCDate();
 
 interface AccDay { qty: number; rev: number; buyer: number; sale: number; commission: number; bonusExtra: number; logistics: number; retLogistics: number; retQty: number; items: Record<string, number>; parts: Record<string, number> }
@@ -181,11 +183,12 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const prices = await catalog.prices.get().catch(() => new Map<string, PriceInfo>());
     const skus = products.map((p) => p.sku);
     const winFrom = addDays(to, -27);
-    // данные с запасом: модель затрат каждого дня — по 28 дням до него (первому дню периода нужны начисления за месяц до)
-    const lo = [addDays(from, -36), winFrom, addDays(to, -36)].sort()[0];
-    await host.ensureFunnel?.(lo, to).catch(() => {});
-    await sync.ensure(lo, to);
-    const raw = await loadRaw(host, skus, lo, to, scheme);
+    // данные с запасом: модель затрат месяца — по 28 дням до его конца (см. umAt), поэтому грузим до конца месяца `to` (не позже сегодня)
+    const toX = [to, [addDays(to.slice(0, 8) + '01', dim(to) - 1), todayMsk()].sort()[0]].sort()[1];
+    const lo = [from, winFrom, addDays(to, -36)].sort()[0];
+    await host.ensureFunnel?.(lo, toX).catch(() => {});
+    await sync.ensure(lo, toX);
+    const raw = await loadRaw(host, skus, lo, toX, scheme);
     // кампании «оплата за заказ: все товары» — их списания идут отдельной строкой рекламы магазина
     const cpoAll = (await host.allSkuCpoCampaigns?.().catch(() => null)) ?? [];
     const offers = new Map(products.map((p) => [p.sku, p.offerId]));
@@ -194,10 +197,20 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const costSource = (sku: string): 'manual' | 'ozon' | null => (costs.history.has(sku) ? 'manual' : ozonCost(sku) ? 'ozon' : null);
     const xd = await xdockModel(s, products, raw, to, scheme);
     const um = unitModels(raw, s, skus, winFrom, to, prices, offers, costAt, xd.by);
-    // «По заказам»: затраты Ozon на 1 шт для дня d — по начислениям 28 дней до d. Так итог периода = сумма его дней,
-    // и 01.11–08.12 = ноябрь + 01–08.12 (раньше весь период считался по модели последних 28 дней — ноябрь по декабрьским ставкам)
+    // «По заказам»: затраты Ozon на 1 шт — своя модель у каждого календарного месяца: начисления 28 дней до конца месяца
+    // (текущий месяц — до сегодня), но не раньше смены правил Ozon (RULES_FROM). Так ноябрь считается одинаково и сам по себе,
+    // и в периоде 01.11–08.12, а декабрь — только по декабрьским начислениям (с 01.12 нет баллов за скидки). Решение 08.12.2026.
     const umCache = new Map<string, typeof um>();
-    const umAt = (d: string) => { const k = d > to ? to : d; let x = umCache.get(k); if (!x) { x = unitModels(raw, s, skus, addDays(k, -27), k, prices, offers, costAt, xd.by); umCache.set(k, x); } return x; };
+    const umAt = (d: string) => {
+      const mk = d.slice(0, 7); let x = umCache.get(mk);
+      if (!x) {
+        const end = [addDays(mk + '-01', dim(d) - 1), todayMsk()].sort()[0];
+        const brk = RULES_FROM.filter((b) => b <= end).pop();
+        const start = [addDays(end, -27), brk ?? '0000'].sort().reverse()[0];
+        x = unitModels(raw, s, skus, start, end, prices, offers, costAt, xd.by); umCache.set(mk, x);
+      }
+      return x;
+    };
     const share = (sku: string) => {
       if (scheme === 'all') return 1;
       const q = raw.schemeQty.get(sku); const t = q ? q.FBO + q.FBS : 0;
