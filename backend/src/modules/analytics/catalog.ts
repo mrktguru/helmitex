@@ -3,6 +3,8 @@ import type { Actor, AnalyticsHost } from './types';
 
 export class AnalyticsError extends Error {}
 const num = (v: any) => (v == null || v === '' ? 0 : Number(v) || 0);
+/** v2-методы акций отдают цены как { amount: "629", currency: "RUB" } */
+const money = (v: any) => num(v && typeof v === 'object' ? v.amount : v);
 
 // Кэш с временем жизни: отдаём сохранённое, свежее — по истечении или по запросу
 function cached<T>(ttl: number, fn: () => Promise<T>) {
@@ -73,23 +75,23 @@ export function createCatalog(host: AnalyticsHost) {
   });
 
   // Акции продавца: участие и кандидаты по каждому товару
-  const actions = cached<{ id: number; title: string; type: string; dateEnd: string; on: Map<number, { price: number; max: number }>; cand: Map<number, { max: number }> }[]>(10 * 60_000, async () => {
+  const actions = cached<{ id: number; title: string; type: string; dateEnd: string; on: Map<number, { price: number; max: number; base: number }>; cand: Map<number, { max: number }> }[]>(10 * 60_000, async () => {
     const r = await host.sellerGet<any>('/v1/actions');
     const out = [];
     for (const a of r.result ?? []) {
-      const on = new Map<number, { price: number; max: number }>(); const cand = new Map<number, { max: number }>();
+      const on = new Map<number, { price: number; max: number; base: number }>(); const cand = new Map<number, { max: number }>();
       const page = async (path: string, f: (x: any) => void) => {
-        let lastId: any;
+        let lastId = '';
         for (let i = 0; i < 20; i++) {
-          const p = await host.seller<any>(path, { action_id: a.id, limit: 100, ...(lastId ? { last_id: lastId } : { offset: 0 }) });
-          const items = p.result?.products ?? [];
+          const p = await host.seller<any>(path, { action_id: Number(a.id), limit: 100, ...(lastId ? { last_id: lastId } : {}) });
+          const items = p.products ?? [];
           items.forEach(f);
-          if (items.length < 100 || !p.result?.last_id) break;
-          lastId = p.result.last_id;
+          if (items.length < 100 || !p.last_id) break;
+          lastId = String(p.last_id);
         }
       };
-      if (a.participating_products_count > 0 || a.is_participating) await page('/v1/actions/products', (x) => on.set(Number(x.id), { price: num(x.action_price), max: num(x.max_action_price) }));
-      if (a.potential_products_count > 0) await page('/v1/actions/candidates', (x) => cand.set(Number(x.id), { max: num(x.max_action_price) }));
+      if (a.participating_products_count > 0 || a.is_participating) await page('/v2/actions/products', (x) => on.set(Number(x.id), { price: money(x.action_price), max: money(x.max_action_price), base: money(x.price) }));
+      if (a.potential_products_count > 0) await page('/v2/actions/candidates', (x) => cand.set(Number(x.id), { max: money(x.max_action_price) }));
       out.push({ id: Number(a.id), title: String(a.title), type: String(a.action_type), dateEnd: String(a.date_end ?? ''), on, cand });
     }
     return out;
@@ -140,19 +142,29 @@ export function createCatalog(host: AnalyticsHost) {
     await log(sku, 'PRICE', `Аналитика: ${text}`, actor);
     prices.reset();
   }
+  const reasonOf = (x: any) => String(x?.reason ?? x?.message ?? x?.code ?? JSON.stringify(x));
   async function setAction(sku: string, actionId: number, on: boolean, price: number | null, actor: Actor) {
     const pr = await priceOf(sku); if (!pr) throw new AnalyticsError('Нет цены товара в Ozon');
     const act = (await actions.get()).find((a) => a.id === actionId);
     if (on) {
       if (!price) throw new AnalyticsError('Укажите цену в акции');
-      const r = await host.seller<any>('/v1/actions/products/activate', { action_id: actionId, products: [{ product_id: pr.productId, action_price: price }] });
-      const rej = r.result?.rejected ?? [];
-      if (rej.length) throw new AnalyticsError(`Ozon отклонил: ${rej.map((x: any) => x.reason).join('; ')}`);
+      const r = await host.seller<any>('/v1/actions/products/update', { action_id: actionId, products: [{ product_id: pr.productId, action_price: { amount: String(price), currency: 'RUB' } }] });
+      const rej = r.rejected ?? [];
+      if (rej.length) throw new AnalyticsError(`Ozon отклонил: ${rej.map(reasonOf).join('; ')}`);
+      if ((r.deactivated_product_ids ?? []).map(Number).includes(pr.productId)) throw new AnalyticsError(`Ozon вывел товар из акции: ${(r.warnings ?? []).map(reasonOf).join('; ') || 'цена выше лимита акции'}`);
       await log(sku, 'ACTION_PRICE', `Аналитика: акция «${act?.title ?? actionId}» — цена ${price} ₽`, actor);
+    } else if (/BOOSTING/i.test(act?.type ?? '')) {
+      // «Эластичный»/«Максимальный бустинг»: по документации Ozon выводятся ценой в акции ≥ лимита акции
+      const cur = act?.on.get(pr.productId);
+      const limit = Math.max(cur?.max ?? 0, cur?.base ?? 0, pr.price ?? 0);
+      if (!limit) throw new AnalyticsError('Не удалось определить лимит акции');
+      const r = await host.seller<any>('/v1/actions/products/update', { action_id: actionId, products: [{ product_id: pr.productId, action_price: { amount: String(Math.ceil(limit)), currency: 'RUB' } }] });
+      const rej = r.rejected ?? [];
+      if (rej.length) throw new AnalyticsError(`Ozon не вывел из акции: ${rej.map(reasonOf).join('; ')}`);
+      await log(sku, 'PROMO', `Аналитика: товар выведен из акции «${act?.title ?? actionId}»`, actor);
     } else {
-      const r = await host.seller<any>('/v1/actions/products/deactivate', { action_id: actionId, product_ids: [pr.productId] });
-      const rej = r.result?.rejected ?? [];
-      if (rej.length) throw new AnalyticsError(`Ozon не вывел из акции: ${rej.map((x: any) => x.reason).join('; ')}`);
+      const r = await host.seller<any>('/v2/actions/products/deactivate', { action_id: actionId, product_ids: [String(pr.productId)] });
+      if (!(r.product_ids ?? []).map(Number).includes(pr.productId)) throw new AnalyticsError('Ozon не вывел товар из акции');
       await log(sku, 'PROMO', `Аналитика: товар выведен из акции «${act?.title ?? actionId}»`, actor);
     }
     actions.reset(); prices.reset();

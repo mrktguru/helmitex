@@ -11,6 +11,8 @@ const DAY = 86_400_000;
 export const ymd = (d: Date) => d.toISOString().slice(0, 10);
 const dt = (s: string) => new Date(s + 'T00:00:00Z');
 const num = (x: unknown) => Number(String(x ?? 0).replace(',', '.').replace(/\s/g, '')) || 0;
+/** v2-методы акций отдают цены как { amount: "629", currency: "RUB" } */
+const money = (x: any) => num(x && typeof x === 'object' ? x.amount : x);
 const round = (v: number, k = 2) => Math.round(v * 10 ** k) / 10 ** k;
 
 // Вчера по Москве — последний полный день
@@ -416,13 +418,13 @@ const actionStore = swr<ActionInfo[]>('ads-actions', 10 * 60_000, async () => {
   for (const a of r.result ?? []) {
     const products: ActionInfo['products'] = new Map();
     if (a.is_participating) {
-      let lastId: number | undefined;
+      let lastId = '';
       for (let i = 0; i < 20; i++) {
-        const p = await seller('/v1/actions/products', { action_id: a.id, limit: 100, ...(lastId ? { last_id: lastId } : { offset: 0 }) });
-        const items = p.result?.products ?? [];
-        for (const x of items) products.set(Number(x.id), { actionPrice: num(x.action_price), maxActionPrice: num(x.max_action_price), price: num(x.price) });
-        if (items.length < 100 || !p.result?.last_id) break;
-        lastId = p.result.last_id;
+        const p = await seller('/v2/actions/products', { action_id: Number(a.id), limit: 100, ...(lastId ? { last_id: lastId } : {}) });
+        const items = p.products ?? [];
+        for (const x of items) products.set(Number(x.id), { actionPrice: money(x.action_price), maxActionPrice: money(x.max_action_price), price: money(x.price) });
+        if (items.length < 100 || !p.last_id) break;
+        lastId = String(p.last_id);
       }
     }
     list.push({ id: Number(a.id), title: a.title, type: a.action_type, dateEnd: a.date_end, products });
@@ -793,9 +795,11 @@ export async function setActionPrice(sku: string, actionId: number, actionPrice:
   if (!pr) throw new StockError('Нет данных о цене товара');
   const act = (await actions()).find((a) => a.id === actionId);
   const old = act?.products.get(pr.productId)?.actionPrice;
-  const r = await ozon('/v1/actions/products/activate', { action_id: actionId, products: [{ product_id: pr.productId, action_price: actionPrice }] });
-  const rej = r.result?.rejected ?? [];
-  if (rej.length) throw new StockError(`Ozon отклонил цену в акции: ${rej.map((x: any) => x.reason).join('; ')}`);
+  const r = await ozon('/v1/actions/products/update', { action_id: actionId, products: [{ product_id: pr.productId, action_price: { amount: String(actionPrice), currency: 'RUB' } }] });
+  const why = (x: any) => String(x?.reason ?? x?.message ?? x?.code ?? JSON.stringify(x));
+  const rej = r.rejected ?? [];
+  if (rej.length) throw new StockError(`Ozon отклонил цену в акции: ${rej.map(why).join('; ')}`);
+  if ((r.deactivated_product_ids ?? []).map(Number).includes(pr.productId)) throw new StockError(`Ozon вывел товар из акции: ${(r.warnings ?? []).map(why).join('; ') || 'цена выше лимита акции'}`);
   await log(sku, 'ACTION_PRICE', `Цена в акции «${act?.title ?? actionId}»: ${old != null ? `${old} → ` : ''}${actionPrice} ₽`, actor, { actionId, old, actionPrice });
   invalidatePrices();
   await prices([ref.offerId], true, true).catch(() => {});
