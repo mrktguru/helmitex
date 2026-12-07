@@ -181,7 +181,8 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const prices = await catalog.prices.get().catch(() => new Map<string, PriceInfo>());
     const skus = products.map((p) => p.sku);
     const winFrom = addDays(to, -27);
-    const lo = [from, winFrom, addDays(to, -36)].sort()[0];
+    // данные с запасом: модель затрат каждого дня — по 28 дням до него (первому дню периода нужны начисления за месяц до)
+    const lo = [addDays(from, -36), winFrom, addDays(to, -36)].sort()[0];
     await host.ensureFunnel?.(lo, to).catch(() => {});
     await sync.ensure(lo, to);
     const raw = await loadRaw(host, skus, lo, to, scheme);
@@ -193,12 +194,16 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const costSource = (sku: string): 'manual' | 'ozon' | null => (costs.history.has(sku) ? 'manual' : ozonCost(sku) ? 'ozon' : null);
     const xd = await xdockModel(s, products, raw, to, scheme);
     const um = unitModels(raw, s, skus, winFrom, to, prices, offers, costAt, xd.by);
+    // «По заказам»: затраты Ozon на 1 шт для дня d — по начислениям 28 дней до d. Так итог периода = сумма его дней,
+    // и 01.11–08.12 = ноябрь + 01–08.12 (раньше весь период считался по модели последних 28 дней — ноябрь по декабрьским ставкам)
+    const umCache = new Map<string, typeof um>();
+    const umAt = (d: string) => { const k = d > to ? to : d; let x = umCache.get(k); if (!x) { x = unitModels(raw, s, skus, addDays(k, -27), k, prices, offers, costAt, xd.by); umCache.set(k, x); } return x; };
     const share = (sku: string) => {
       if (scheme === 'all') return 1;
       const q = raw.schemeQty.get(sku); const t = q ? q.FBO + q.FBS : 0;
       return t > 0 ? (scheme === 'FBO' ? q!.FBO : q!.FBS) / t : scheme === 'FBO' ? 1 : 0;
     };
-    return { s, products, costs, prices, skus, raw, costAt, costSource, um, share, offers, cpoAll, xd };
+    return { s, products, costs, prices, skus, raw, costAt, costSource, um, umAt, share, offers, cpoAll, xd };
   }
   type Ctx = Awaited<ReturnType<typeof context>>;
 
@@ -219,7 +224,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
   }
   function dayBucket(c: Ctx, d: string, basis: Basis, skus: string[], shopLevel: boolean) {
     let m = zeroMoney();
-    for (const sku of skus) m = addMoney(m, skuDay(c.raw, c.s, store, sku, d, basis, c.um.get(sku)!, c.costAt, c.share(sku)));
+    for (const sku of skus) m = addMoney(m, skuDay(c.raw, c.s, store, sku, d, basis, c.umAt(d).get(sku)!, c.costAt, c.share(sku)));
     if (shopLevel) {
       // расходы магазина — фактом за день, а не долей
       let fees = subsPerDay(c.raw, c.s, d);
@@ -408,7 +413,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     add('ads', 'cpo-rest', 'Оплата за заказ — прочее', -(M.adsAll - c.cpoAll.reduce((a, x) => a + days.reduce((s, d) => s + (c.raw.cpo.get(d)?.[x.id] ?? 0), 0), 0)));
     // кросс-докинг: оценка по товарам (литраж × тариф × штуки) — для сравнения с фактом Ozon
     let xdEst = 0;
-    if (c.xd.on) for (const d of days) for (const sku of c.skus) xdEst += skuDay(c.raw, c.s, store, sku, d, basis, c.um.get(sku)!, c.costAt, c.share(sku)).xdock;
+    if (c.xd.on) for (const d of days) for (const sku of c.skus) xdEst += skuDay(c.raw, c.s, store, sku, d, basis, c.umAt(d).get(sku)!, c.costAt, c.share(sku)).xdock;
     // расходы магазина: фактом за день; подписки — на 30 дней
     let shop = 0;
     for (const d of days) {
@@ -444,7 +449,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const days = dateRange(from, to);
     const skus = c.products.map((p) => {
       let m = zeroMoney();
-      for (const d of days) m = addMoney(m, skuDay(c.raw, c.s, store, p.sku, d, basis, c.um.get(p.sku)!, c.costAt, c.share(p.sku)));
+      for (const d of days) m = addMoney(m, skuDay(c.raw, c.s, store, p.sku, d, basis, c.umAt(d).get(p.sku)!, c.costAt, c.share(p.sku)));
       const o: Record<string, unknown> = { sku: p.sku, name: p.name, image: p.image };
       for (const [k, v] of Object.entries(m)) o[k] = round(v);
       return o;
@@ -522,7 +527,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
   // ───────── Карточка артикула ─────────
   async function card(sku: string, q: { from: string; to: string; basis: Basis; win?: number }) {
     const win = q.win ?? ADS_DEF.win;
-    const c = await context(q.from, q.to, 'all');
+    const c = await context([q.from, addDays(q.to, -59)].sort()[0], q.to, 'all'); // с запасом под недельный график (60 дней)
     // реклама за клики — по ставке товара за окно (как во вкладке «Заказы»): клики дня = выручка заказов дня × ставка кликов
     const wkFrom = addDays(q.to, -59);
     const ar = await adRates(c.skus, [q.from, wkFrom].sort()[0], q.to, win);
