@@ -42,9 +42,9 @@ export default function UnitCalc({ um, t, mc, price0, drr0, target0, onPrice }: 
   const rows: [string, number | null, boolean?, string?][] = u ? [
     ['Цена продажи', u.price, true],
     ['Оплата покупателя · база налога', u.price * (um.buyerRate ?? 1), false, `${pc(um.buyerRate ?? 1, 0)} от цены, по начислениям`],
-    [`Комиссия Ozon ${pc(um.commRate, 1)}`, -u.comm], ['Логистика', -u.logi], [`Эквайринг ${pc(um.acqRate, 1)}`, -u.acq], ['Хранение, сборы, возвраты', -(u.fees + u.ret)], ...(u.xdock ? [['Кросс-докинг (оценка)', -u.xdock] as [string, number]] : []),
+    [`Комиссия Ozon ${pc(um.commRate, 1)}`, -u.comm], ['Логистика', -u.logi], [`Эквайринг ${pc(um.acqRate, 1)}`, -u.acq], ['Хранение и сборы', -(u.fees + u.ret)], ...(u.xdock ? [['Кросс-докинг (оценка)', -u.xdock] as [string, number]] : []),
     ['= К выплате от Ozon', u.payout, true],
-    [`Реклама · ДРР ${pc(a, 1)} от цены${(um.adsBo ?? 1) < 0.995 ? ` ÷ выкуп ${pc(um.adsBo, 0)}` : ''}`, -u.ads], [`Налог ${t.rate}%`, -u.tax], ['Себестоимость', -u.cost],
+    [`Реклама · ДРР ${pc(a, 1)} от цены`, -u.ads], [`Невыкупы · выкуп ${pc(1 / (1 + (um.nbK ?? 0)), 0)}`, -u.nb], [`Налог ${t.rate}%`, -u.tax], ['Себестоимость', -u.cost],
     ['= Прибыль с 1 шт', u.profit, true],
   ] : [];
 
@@ -59,7 +59,7 @@ export default function UnitCalc({ um, t, mc, price0, drr0, target0, onPrice }: 
           {field('margin', `Маржа, % ${marginBase}`, margin, setMargin, '%', u ? pc(u.margin, 1) : '—')}
           {note && <p className="text-sm text-red-700">{note}</p>}
           {solve === 'price' && p != null && <button className={btnS} onClick={() => onPrice(p!)}>Подставить в «Цена и параметры»</button>}
-          <p className="text-[11px] text-slate-500 leading-4">Комиссия, логистика, эквайринг, сборы и доля оплаты покупателя — по начислениям этого артикула за 28 дней. Реклама на проданную штуку = ДРР × цена ÷ выкуп{um.adsBo ? ` ${pc(um.adsBo, 0)}` : ''}: клики за невыкупленные заказы тоже оплачены. ДРР — как в кабинете Ozon, от цены заказа.</p>
+          <p className="text-[11px] text-slate-500 leading-4">Комиссия, логистика, эквайринг, сборы и доля оплаты покупателя — по начислениям этого артикула за 28 дней. Реклама = ДРР × цена. Невыкупы = реклама за невыкупленные заказы (на 1 проданную приходится (1 − выкуп) ÷ выкуп невыкупленных) + их логистика туда-обратно; выкуп — по исходам заказов за 90 дней. ДРР — как в кабинете Ozon, от цены заказа.</p>
         </div>
         <table className="w-full text-sm">
           <tbody>

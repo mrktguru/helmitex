@@ -64,8 +64,8 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
   const [busy, setBusy] = useState(false); const [msg, setMsg] = useState('');
 
   // реклама на проданную штуку = цена × ДРР ÷ выкуп — во всех расчётах карточки
-  const um: UnitModel = { ...m, cost: parse(f.cost) ?? m.cost ?? 0, adsBo: m.buyout };
-  const boTxt = m.buyout < 0.995 ? ` ÷ выкуп ${pc(m.buyout, 0)}` : '';
+  const um: UnitModel = { ...m, cost: parse(f.cost) ?? m.cost ?? 0 };
+  const bo: number = m.bo ?? 1; // выкуп по исходам заказов за 90 дней
   const adsPlan = (parse(f.adsPlan) ?? 0) / 100, target = parse(f.target) ?? d.plan.target;
   const t = d.tax, mc = d.margin;
   const e = d.plan.elasticity ?? d.plan.elasticityDefault;
@@ -135,15 +135,16 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
         <div className="flex-1 grid grid-cols-3 lg:grid-cols-6 gap-4">
           {[
             ['Цена продажи', rub(sell), (m.site7 ?? m.site) ? `на сайте ${rub(m.site7 ?? m.site)} · −${pc(1 - (m.site7 ?? m.site) / sell, 0)} (7 дн.)` : 'на сайте —'],
-            ['Прибыль на 1 шт', rub(fact?.profit), `реклама ${pc(d.plan.drr, 1)} · ставка ${d.ads.w} дн.${boTxt}`, neg(fact?.profit)],
+            ['Прибыль на 1 шт', rub(fact?.profit), `реклама ${pc(d.plan.drr, 1)} · ставка ${d.ads.w} дн. · выкуп ${pc(bo, 0)}`, neg(fact?.profit)],
             ['Маржа', pc(fact?.margin), `цель ${target}%`, fact?.margin != null && fact.margin * 100 < target ? 'text-red-700' : ''],
-            ['Мин. цена', rub(minP(um, adsPlan, target, t, mc)), `маржа ${target}%, реклама ${pc(adsPlan, 0)}${boTxt}`],
+            ['Мин. цена', rub(minP(um, adsPlan, target, t, mc)), `маржа ${target}%, реклама ${pc(adsPlan, 0)} · выкуп ${pc(bo, 0)}`],
             ['Заказов в день', fmt(perDay, perDay < 10 ? 1 : 0), orgShare != null ? `органика ${pc(orgShare, 0)}` : ''],
             ['Остаток FBO', stockNow != null ? `${fmt(stockNow)} шт` : '—', stockNow != null && perDay ? `на ${fmt(stockNow / perDay, 1)} дн.` : ''],
           ].map(([l, v, h, c]) => <div key={l}><div className="text-[11px] text-slate-500">{l}</div><div className={clsx('font-mono tabular-nums font-semibold text-lg', c)}>{v}</div><div className="text-[11px] text-slate-500">{h}</div></div>)}
         </div>
       </section>
       <AdsPanel a={d.ads} um={um} sell={sell} t={t} mc={mc} target={target} win={win} setWin={setWin} />
+      {d.nb && <NbPanel nb={d.nb} um={um} sell={sell} drr={d.plan.drr ?? 0} />}
       {m.costSource !== 'manual' && <p className="text-sm bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-2.5">{m.costSource === 'ozon' ? `Себестоимость не введена — в расчётах взята из Ozon (${rub(m.cost)}). Введите свою в блоке «Цена и параметры».` : 'Себестоимость не задана — прибыль завышена. Введите её в блоке «Цена и параметры».'}</p>}
 
       {/* Решение: параметры + сценарии */}
@@ -174,7 +175,7 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
             <tbody>
               {([
                 ['Цена продажи', (u: any) => u.price, 1], ['Цена на сайте (прогноз)', (u: any) => ((m.site7 ?? m.site) && sell ? u.price * (m.site7 ?? m.site) / sell : null)], [`Комиссия ${pc(m.commRate, 0)}`, (u: any) => -u.comm], ['Логистика', (u: any) => -u.logi],
-                ['Эквайринг', (u: any) => -u.acq], ['Хранение, сборы, возвраты', (u: any) => -(u.fees + u.ret)], ['Кросс-докинг (оценка)', (u: any) => -u.xdock], ['К выплате от Ozon', (u: any) => u.payout, 1], [`Реклама (план ${pc(adsPlan, 0)}${boTxt})`, (u: any) => -u.ads],
+                ['Эквайринг', (u: any) => -u.acq], ['Хранение и сборы', (u: any) => -(u.fees + u.ret)], ['Кросс-докинг (оценка)', (u: any) => -u.xdock], ['К выплате от Ozon', (u: any) => u.payout, 1], [`Реклама (план ${pc(adsPlan, 0)} от цены)`, (u: any) => -u.ads], [`Невыкупы (выкуп ${pc(bo, 0)})`, (u: any) => -u.nb],
                 ['Налог', (u: any) => -u.tax], ['Себестоимость', (u: any) => -u.cost], ['Прибыль / шт · план', (u: any) => u.profit, 1],
               ] as [string, (u: any) => number | null, number?][]).map(([l, fn, b]) => (
                 <tr key={l} className={clsx('border-t border-slate-100', b && 'font-semibold')}><td className="py-1.5 pr-4 whitespace-nowrap">{l}</td>
@@ -182,7 +183,7 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
               <tr className="border-t border-slate-100 font-semibold"><td className="py-1.5">{`Прибыль / шт · факт: ставка ${pc(d.plan.drr, 1)} (${d.ads.w} дн.)`}</td>{scen.map(([k, p], i) => { const v = p ? unitAt(um, p, d.plan.drr, t, mc).profit : null; return <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50', neg(v))}>{rub(v)}</td>; })}</tr>
               <tr className="border-t border-slate-100"><td className="py-1.5">Маржа · план</td>{scen.map(([k, p], i) => { const v = p ? unitAt(um, p, adsPlan, t, mc).margin : null; return <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50', v != null && v * 100 < target && 'text-red-700')}>{pc(v)}</td>; })}</tr>
               <tr className="border-t-2 border-slate-200"><td className="py-1.5">Заказов в день (прогноз)</td>{scen.map(([k, p], i) => <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50')}>{p ? fmt(demand(p), perDay < 10 ? 1 : 0) : '—'}</td>)}</tr>
-              <tr className="border-t border-slate-100 font-semibold"><td className="py-1.5">Прибыль в день (план)</td>{scen.map(([k, p], i) => { const v = p ? demand(p) * m.buyout * unitAt(um, p, adsPlan, t, mc).profit : null; return <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50 rounded-b-lg', neg(v))}>{rub(v)}</td>; })}</tr>
+              <tr className="border-t border-slate-100 font-semibold"><td className="py-1.5">Прибыль в день (план)</td>{scen.map(([k, p], i) => { const v = p ? demand(p) * bo * unitAt(um, p, adsPlan, t, mc).profit : null; return <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50 rounded-b-lg', neg(v))}>{rub(v)}</td>; })}</tr>
               <tr><td />{scen.map(([k, p], i) => <td key={k} className="text-right px-3 pt-3">{i > 0 && p ? <button className={clsx(btnS, 'h-8')} onClick={() => setF({ ...f, price: String(p) })}>В цену</button> : null}</td>)}</tr>
             </tbody></table></div>
           <p className="text-xs text-slate-500 mt-2">«В цену» подставляет значение в «Цена и параметры» — в Ozon уйдёт по «Обновить». Прогноз заказов: эластичность {fmt(e, 2)} {d.plan.elasticity != null ? '(по истории цен товара за 90 дней)' : '(по умолчанию из настроек — цена товара почти не менялась)'}. Затраты на 1 шт — по начислениям за 28 дней.</p>
@@ -215,7 +216,7 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
               ['Индекс цены', pr.index.color ?? '—'], ['Мин. цена у конкурентов на Ozon', rub(pr.index.ozonMin)], ['Мин. цена на других площадках', rub(pr.index.extMin)],
               ['Комиссия FBO / FBS', `${pc(pr.commFbo, 1)} / ${pc(pr.commFbs, 1)}`], ['Логистика FBO (магистраль)', `${rub(pr.flowMin)}–${rub(pr.flowMax)}`],
               ['Последняя миля / обратная', `${rub(pr.lastMile)} / ${rub(pr.returnFlow)}`], ['Эквайринг (оценка Ozon)', rub(pr.acquiring, 2)],
-              ['Факт за 28 дн.: комиссия', pc(m.commRate, 1)], ['Факт за 28 дн.: логистика на шт', rub(m.logi)], ['Выкуп (начислено ÷ заказано)', pc(m.buyout, 0)],
+              ['Факт за 28 дн.: комиссия', pc(m.commRate, 1)], ['Факт за 28 дн.: логистика на шт', rub(m.logi)], ['Выкуп (исходы заказов за 90 дн.)', pc(bo, 0)],
             ] as [string, string][]).map(([l, v]) => <div key={l} className="flex justify-between gap-3"><span>{l}</span><span className="font-mono text-right">{v}</span></div>)}
           </div> : <p className="text-sm text-slate-500">Нет данных Ozon.</p>}
           <XdockBox key={sku} x={d.xdock} api={api} sku={sku} reload={reload} />
@@ -263,9 +264,59 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
   );
 }
 
+// Невыкупы: выкуп по исходам заказов за 90 дней, во что обходятся на 1 проданную шт, причины (срок/кластер, цена, отказ при получении) и выкуп по кластерам FBO
+const NB_LABEL: Record<string, [string, string]> = {
+  delivery: ['Срок доставки, кластеры', 'не устроил срок, не удалось доставить — товара нет рядом с покупателем'],
+  price: ['Цена', '«нашёл дешевле»'],
+  handover: ['Отказ при получении', 'не подошёл, не забрал — платится логистика туда и обратно'],
+  other: ['Прочие отмены', 'покупатель отменил без причины, отмены продавцом и Ozon'],
+};
+function NbPanel({ nb, um, sell, drr }: { nb: any; um: UnitModel; sell: number; drr: number }) {
+  const b = nb.b as number, n = nb.delivered + nb.cancelled;
+  const adsPart = sell * drr * (um.nbK ?? 0), logiPart = um.nbLogi ?? 0;
+  const perAfter = nb.afterShip > 0 ? logiPart * nb.delivered / nb.afterShip : 0; // логистика одного отказа после отгрузки
+  const perOrderAds = sell * drr;
+  const bx = (x: { d: number; c: number }) => (x.d + x.c > 0 ? x.d / (x.d + x.c) : null);
+  const cap = 'text-[11px] uppercase tracking-wider text-brand-700 font-semibold mb-1';
+  const row = (l: string, v: string, h?: string, bold?: boolean) => (
+    <div className={clsx('flex justify-between gap-4 py-1', bold && 'font-semibold border-t border-slate-200 mt-1 pt-1.5')}><span>{l}{h && <span className="block text-[11px] text-slate-400 font-normal">{h}</span>}</span><span className="font-mono tabular-nums text-right whitespace-nowrap">{v}</span></div>);
+  const clusters = (nb.clusters as any[]).filter((c) => c.d + c.c >= 3).slice(0, 8);
+  return (
+    <Panel title="Невыкупы" right={<span className="text-xs text-slate-500">исходы заказов за 90 дней{nb.source === 'shop' ? ' · мало заказов — выкуп магазина' : ''}</span>}>
+      <div className="grid lg:grid-cols-3 gap-6 text-[13px]">
+        <div>
+          <div className={cap}>Выкуп</div>
+          {row('Выкуп', pc(b, 0), `${fmt(nb.delivered)} доставлено из ${fmt(n)} · в пути не считаются`, true)}
+          {nb.fbo.d + nb.fbo.c > 0 && row('FBO', pc(bx(nb.fbo), 0), `${fmt(nb.fbo.d)} из ${fmt(nb.fbo.d + nb.fbo.c)}`)}
+          {nb.fbs.d + nb.fbs.c > 0 && row('FBS', pc(bx(nb.fbs), 0), `${fmt(nb.fbs.d)} из ${fmt(nb.fbs.d + nb.fbs.c)}`)}
+          <div className={clsx(cap, 'mt-3')}>На 1 проданную шт при цене {rub(sell)}</div>
+          {row('Реклама за невыкупленные', rub(adsPart), `${rub(perOrderAds)} на заказ × ${fmt(um.nbK ?? 0, 2)} невыкупа на продажу`)}
+          {row('Логистика туда-обратно', rub(logiPart), nb.afterShip ? `${fmt(nb.afterShip)} отказов после отгрузки · ≈ ${rub(perAfter)} каждый` : 'отказов после отгрузки нет')}
+          {row('Невыкупы на 1 шт', rub(adsPart + logiPart), undefined, true)}
+        </div>
+        <div>
+          <div className={cap}>Причины отмен · {fmt(nb.cancelled)} шт</div>
+          <table className="w-full"><tbody>{(['delivery', 'price', 'handover', 'other'] as const).map((g) => { const q = nb.groups[g] ?? 0; const loss = q * perOrderAds + (g === 'handover' ? q * perAfter : 0); return (
+            <tr key={g} className="border-t border-slate-100 first:border-t-0"><td className="py-1 pr-2"><div>{NB_LABEL[g][0]}</div><div className="text-[11px] text-slate-400">{NB_LABEL[g][1]}</div></td>
+              <td className="text-right font-mono whitespace-nowrap px-2">{fmt(q)} шт<div className="text-[11px] text-slate-400">{pc(n ? q / n : null, 0)} заказов</div></td>
+              <td className="text-right font-mono whitespace-nowrap">≈ {rub(loss * 30 / 90)}<div className="text-[11px] text-slate-400">в месяц</div></td></tr>); })}</tbody></table>
+          <p className="text-[11px] text-slate-500 mt-1.5">Потери — реклама за отменённые заказы при текущих цене и ставке, у отказов при получении — ещё логистика туда и обратно.</p>
+        </div>
+        <div>
+          <div className={cap}>Выкуп FBO по кластерам отгрузки</div>
+          {clusters.length === 0 ? <p className="text-slate-500">Мало FBO-заказов.</p> : <table className="w-full"><tbody>{clusters.map((c) => { const x = bx(c)!; return (
+            <tr key={c.name} className="border-t border-slate-100 first:border-t-0"><td className="py-1 pr-2">{c.name}</td><td className="text-right font-mono text-slate-500 px-2">{fmt(c.d)} из {fmt(c.d + c.c)}</td>
+              <td className={clsx('text-right font-mono', x < b - 0.05 && 'text-red-700 font-semibold')}>{pc(x, 0)}</td></tr>); })}</tbody></table>}
+          <p className="text-[11px] text-slate-500 mt-1.5">Красным — заметно ниже среднего: часто это долгая доставка, когда товара нет в кластере покупателя.</p>
+        </div>
+      </div>
+    </Panel>
+  );
+}
+
 // Реклама товара: ставка за окно (общее с «Заказами»), из чего сложилась, сколько на 1 заказ и на 1 продажу, сколько можно тратить
 function AdsPanel({ a, um, sell, t, mc, target, win, setWin }: { a: any; um: UnitModel; sell: number; t: any; mc: any; target: number; win: number; setWin: (w: number) => void }) {
-  const bo = um.adsBo ?? 1;
+  const bo = 1 / (1 + (um.nbK ?? 0)); // выкуп по заказам
   const max = sell ? maxA(um, sell, target, t, mc) : null;
   const perOrder = sell * a.rate;
   const row = (l: string, v: string, h?: string, b?: boolean) => (
@@ -285,7 +336,7 @@ function AdsPanel({ a, um, sell, t, mc, target, win, setWin }: { a: any; um: Uni
         <div>
           <div className={cap}>На 1 штуку при цене {rub(sell)}</div>
           {row('На 1 заказ', rub(perOrder), `${rub(sell)} × ${pc(a.rate, 1)}`)}
-          {row('Выкуп', pc(bo, 0), bo < 0.995 ? 'реклама за невыкупленные заказы ложится на выкупленные' : 'почти всё выкупается — поправки нет')}
+          {row('Выкуп', pc(bo, 0), bo < 0.995 ? 'реклама за невыкупленные заказы — в строке «Невыкупы»' : 'почти всё выкупается')}
           {row('На 1 продажу', rub(perOrder / bo), bo < 0.995 ? `${rub(perOrder)} ÷ ${pc(bo, 0)}` : 'то же, что на заказ', true)}
           {row(`Можно тратить при марже ${target}%`, max == null ? 'недостижимо' : pc(max, 1), max == null ? 'маржа не набирается даже без рекламы' : `${max >= a.rate ? 'запас' : 'перерасход'} ${pc(Math.abs(max - a.rate), 1)} к текущей ставке`)}
         </div>

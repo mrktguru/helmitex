@@ -7,6 +7,19 @@ import { Catalog, PriceInfo, Product } from './catalog';
 import { xdockFixed, xdockRate } from './crossdock';
 
 export type Basis = 'orders' | 'accr';
+// Невыкупы по исходам заказов за 90 дней (решение 08.12.2026): выкуп = доставлено ÷ (доставлено + отменено), заказы в пути не считаются
+export type NbGroup = 'delivery' | 'price' | 'handover' | 'other';
+export interface NbSku {
+  b: number; source: 'sku' | 'shop' | 'none'; // выкуп и по чему посчитан (мало заказов — по магазину)
+  delivered: number; cancelled: number; afterShip: number; // шт: доставлено, отменено, из отменённых — после отгрузки (логистика туда-обратно)
+  fbo: { d: number; c: number }; fbs: { d: number; c: number };
+  groups: Record<NbGroup, number>; // отменено шт по группам причин
+  clusters: { name: string; d: number; c: number }[]; // FBO по кластеру отгрузки
+}
+const NB_GROUP = (cancel: string | null): NbGroup =>
+  !cancel ? 'other' : /срок доставки|не удалось доставить/i.test(cancel) ? 'delivery' : /дешевле/i.test(cancel) ? 'price' : /вручени|не забрал|отказался/i.test(cancel) ? 'handover' : 'other';
+const AFTER_SHIP = (cancel: string | null) => !!cancel && /вручени|не забрал|отказался|не удалось доставить/i.test(cancel);
+
 export interface XdockSku {
   liters: number | null; source: 'manual' | 'ozon' | null; ozon: number | null; // литраж: ручной или из габаритов Ozon
   rate: number | null; fixed: number; perFbo: number | null; // ₽ за 1 л (взвешенный), ₽ на шт за грузоместо, ₽ на 1 FBO-шт
@@ -85,13 +98,14 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
   // Структура затрат на 1 шт по начислениям за окно (если начислений нет — тарифы Ozon)
   // Расходы магазина (подписки, штрафы, размещение, кросс-докинг фактом и пр.) в юнит-экономику не входят — только в Сводку (решение 07.12.2026).
   // Кросс-докинг на 1 шт — оценкой xd (литраж × тариф), см. crossdock.ts
-  function unitModels(raw: Raw, s: Settings, skus: string[], from: string, to: string, prices: Map<string, PriceInfo>, offers: Map<string, string | null>, costAt: (sku: string, d: string) => number | null, xd?: Map<string, XdockSku>) {
+  function unitModels(raw: Raw, s: Settings, skus: string[], from: string, to: string, prices: Map<string, PriceInfo>, offers: Map<string, string | null>, costAt: (sku: string, d: string) => number | null, xd?: Map<string, XdockSku>, nbm?: Map<string, NbSku>) {
     const days = dateRange(from, to);
-    const out = new Map<string, UnitModel & { orders: number; adOrders: number; adsClick: number; units: number; site: number | null; ordRev: number; ads: number; hasAcc: boolean }>();
+    const isRetLogi = (k: string) => /ReturnFlowLogistic|PickUpPointReturnAcceptance/.test(store.feeType(s, k).code ?? '');
+    const out = new Map<string, UnitModel & { orders: number; adOrders: number; adsClick: number; units: number; site: number | null; ordRev: number; ads: number; hasAcc: boolean; bo: number }>();
     for (const sku of skus) {
-      let acc = zeroMoney(), buyer = 0, orders = 0, adOrders = 0, ordRev = 0, ads = 0, adsClick = 0, ordersLag = 0;
+      let acc = zeroMoney(), buyer = 0, orders = 0, adOrders = 0, ordRev = 0, ads = 0, adsClick = 0, ordersLag = 0, retLogi = 0;
       for (const d of days) {
-        const a = raw.accBy.get(`${sku}|${d}`); if (a) { acc = addMoney(acc, moneyFromAcc(a, s, store)); buyer += a.buyer; }
+        const a = raw.accBy.get(`${sku}|${d}`); if (a) { acc = addMoney(acc, moneyFromAcc(a, s, store)); buyer += a.buyer; for (const [k, v] of Object.entries(a.parts)) if (k.startsWith('svc:') && isRetLogi(k)) retLogi -= v; }
         const f = raw.funBy.get(`${sku}|${d}`); if (f) { orders += f.orders; ordRev += f.revenue; ads += f.spendClick; adsClick += f.spendClick; adOrders += raw.adOrdersOf(sku, d); }
         ads += raw.adoBy.get(`${sku}|${d}`) ?? 0;
         const fl = raw.funBy.get(`${sku}|${addDays(d, -5)}`); if (fl) ordersLag += fl.orders;
@@ -99,6 +113,11 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       const pr = offers.get(sku) ? prices.get(offers.get(sku)!) : undefined;
       const hasAcc = acc.units > 2 && acc.rev > 0;
       const buyout = hasAcc && ordersLag > 0 ? Math.min(1, Math.max(0.3, acc.units / ordersLag)) : 0.95;
+      // невыкупы: на 1 проданную шт — (1 − b) ÷ b невыкупленных заказов; логистика: обратная (факт начислений) + прямая доля отказов после отгрузки
+      const nb = nbm?.get(sku); const bo = nb && nb.source !== 'none' ? Math.min(1, Math.max(0.2, nb.b)) : 1;
+      const logiUnit = hasAcc ? acc.logi / acc.units : 0, retUnit = hasAcc ? retLogi / acc.units : 0;
+      const fwdShare = nb && nb.delivered > 0 ? nb.afterShip / nb.delivered : 0;
+      const nbLogi = Math.min(logiUnit, retUnit + Math.max(0, logiUnit - retUnit) * fwdShare);
       out.set(sku, {
         commRate: hasAcc ? Math.max(0, acc.comm / acc.rev) : (pr?.commFbo ?? 0.2),
         logi: hasAcc ? acc.logi / acc.units : (pr ? pr.lastMile + (pr.flowMin + pr.flowMax) / 2 : 0),
@@ -106,6 +125,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
         fees: hasAcc ? acc.fees / acc.units : 0,
         acqRate: hasAcc ? acc.acq / acc.rev : (pr && pr.sellerPrice ? pr.acquiring / pr.sellerPrice : 0.015),
         shopRate: 0, xdock: xd?.get(sku)?.perUnit ?? 0, cost: costAt(sku, to) ?? 0, buyout,
+        nbK: (1 - bo) / bo, nbLogi, bo,
         // доля цены, которую платит покупатель (база налога); нет начислений — с полной цены
         buyerRate: acc.rev > 0 && buyer > 0 ? Math.min(1, buyer / acc.rev) : 1,
         orders, adOrders, adsClick, units: acc.units, site: acc.units > 0 && buyer ? buyer / acc.units : null, ordRev, ads, hasAcc,
@@ -178,6 +198,36 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     return { on, hasFact, by };
   }
 
+  // Невыкупы по товарам: исходы заказов за 90 дней до `to` (по схеме, если выбрана); мало заказов (< 10 шт) — выкуп магазина
+  async function nbModel(products: Product[], to: string, scheme: Scheme) {
+    const rows = await host.prisma.ueOrder.findMany({
+      where: { day: { gte: dt(addDays(to, -89)), lte: dt(to) }, status: { in: ['delivered', 'cancelled'] }, ...(scheme !== 'all' ? { scheme } : {}) },
+      select: { sku: true, scheme: true, status: true, cancel: true, qty: true, clusterFrom: true },
+    });
+    const blank = (): NbSku => ({ b: 1, source: 'none', delivered: 0, cancelled: 0, afterShip: 0, fbo: { d: 0, c: 0 }, fbs: { d: 0, c: 0 }, groups: { delivery: 0, price: 0, handover: 0, other: 0 }, clusters: [] });
+    const by = new Map<string, NbSku & { cl: Map<string, { d: number; c: number }> }>(); const shop = blank();
+    for (const r of rows) {
+      const x = by.get(r.sku) ?? { ...blank(), cl: new Map() }; by.set(r.sku, x);
+      const q = r.qty || 1, ok = r.status === 'delivered', sc = r.scheme === 'FBS' ? 'fbs' : 'fbo';
+      for (const t of [x, shop]) {
+        if (ok) { t.delivered += q; t[sc].d += q; } else { t.cancelled += q; t[sc].c += q; t.groups[NB_GROUP(r.cancel)] += q; if (AFTER_SHIP(r.cancel)) t.afterShip += q; }
+      }
+      if (sc === 'fbo' && r.clusterFrom) { const c = x.cl.get(r.clusterFrom) ?? { d: 0, c: 0 }; if (ok) c.d += q; else c.c += q; x.cl.set(r.clusterFrom, c); }
+    }
+    const shopB = shop.delivered + shop.cancelled > 0 ? shop.delivered / (shop.delivered + shop.cancelled) : 1;
+    const out = new Map<string, NbSku>();
+    for (const p of products) {
+      const x = by.get(p.sku); const n = x ? x.delivered + x.cancelled : 0;
+      const own = n >= 10;
+      out.set(p.sku, {
+        ...(x ?? blank()), b: own ? x!.delivered / n : shopB, source: own ? 'sku' : shop.delivered + shop.cancelled > 0 ? 'shop' : 'none',
+        clusters: x ? [...x.cl].map(([name, v]) => ({ name, ...v })).sort((a, b) => b.d + b.c - a.d - a.c) : [],
+      });
+      delete (out.get(p.sku) as any).cl;
+    }
+    return out;
+  }
+
   async function context(from: string, to: string, scheme: Scheme) {
     const [s, products, costs] = await Promise.all([store.settings(), catalog.products.get(), store.costs()]);
     const prices = await catalog.prices.get().catch(() => new Map<string, PriceInfo>());
@@ -196,7 +246,8 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const costAt = (sku: string, d: string) => costs.at(sku, d) ?? ozonCost(sku);
     const costSource = (sku: string): 'manual' | 'ozon' | null => (costs.history.has(sku) ? 'manual' : ozonCost(sku) ? 'ozon' : null);
     const xd = await xdockModel(s, products, raw, to, scheme);
-    const um = unitModels(raw, s, skus, winFrom, to, prices, offers, costAt, xd.by);
+    const nb = await nbModel(products, to, scheme);
+    const um = unitModels(raw, s, skus, winFrom, to, prices, offers, costAt, xd.by, nb);
     // «По заказам»: затраты Ozon на 1 шт — своя модель у каждого календарного месяца: начисления 28 дней до конца месяца
     // (текущий месяц — до сегодня), но не раньше смены правил Ozon (RULES_FROM). Так ноябрь считается одинаково и сам по себе,
     // и в периоде 01.11–08.12, а декабрь — только по декабрьским начислениям (с 01.12 нет баллов за скидки). Решение 08.12.2026.
@@ -207,7 +258,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
         const end = [addDays(mk + '-01', dim(d) - 1), todayMsk()].sort()[0];
         const brk = RULES_FROM.filter((b) => b <= end).pop();
         const start = [addDays(end, -27), brk ?? '0000'].sort().reverse()[0];
-        x = unitModels(raw, s, skus, start, end, prices, offers, costAt, xd.by); umCache.set(mk, x);
+        x = unitModels(raw, s, skus, start, end, prices, offers, costAt, xd.by, nb); umCache.set(mk, x);
       }
       return x;
     };
@@ -216,7 +267,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       const q = raw.schemeQty.get(sku); const t = q ? q.FBO + q.FBS : 0;
       return t > 0 ? (scheme === 'FBO' ? q!.FBO : q!.FBS) / t : scheme === 'FBO' ? 1 : 0;
     };
-    return { s, products, costs, prices, skus, raw, costAt, costSource, um, umAt, share, offers, cpoAll, xd };
+    return { s, products, costs, prices, skus, raw, costAt, costSource, um, umAt, share, offers, cpoAll, xd, nb };
   }
   type Ctx = Awaited<ReturnType<typeof context>>;
 
@@ -509,7 +560,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       const drr = rt.t + (rx.r > 0 ? cpo / rx.r : 0);
       const days = dateRange(from, to).length;
       const tax = taxFor(c.s.tax, to);
-      const uA = { ...u, adsBo: u.buyout }; // реклама на проданную штуку — с поправкой на выкуп (как в карточке)
+      const uA = u; // невыкупы — отдельной строкой (nbK, nbLogi), реклама — цена × ДРР
       const noCost = c.costAt(p.sku, to) == null;
       const fact = price ? unitAt(uA, price, drr, tax, c.s.margin) : null, planR = price ? unitAt(uA, price, adsPlan, tax, c.s.margin) : null;
       // органическая продажа — без рекламы; рекламная — весь расход окна на рекламный заказ
@@ -520,18 +571,18 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       const r = fact;
       return {
         sku: p.sku, offerId: p.offerId, name: p.name, image: p.image, cost: c.costAt(p.sku, to), costSource: c.costSource(p.sku), netOzon: pr?.netPrice ?? null,
-        price, site: u.site, limit: pr?.minPrice ?? null, adsPlan, target, drr, buyout: u.buyout, hasAcc: u.hasAcc, xd: c.xd.on ? c.xd.by.get(p.sku) ?? null : null,
+        price, site: u.site, limit: pr?.minPrice ?? null, adsPlan, target, drr, buyout: u.bo, hasAcc: u.hasAcc, nb: c.nb.get(p.sku) ?? null, xd: c.xd.on ? c.xd.by.get(p.sku) ?? null : null,
         perDay: u.orders / days, units: u.units, orgShare: u.orders > 0 ? 1 - u.adOrders / u.orders : null, adOrdersDay: u.adOrders / days,
         unit: r && {
           comm: round(r.comm), commRate: u.commRate, logi: round(r.logi), acq: round(r.acq, 2), fees: round(r.fees), ret: round(r.ret, 2), shop: round(r.shop, 2), xdock: round(r.xdock, 1),
-          adsPlan: round(planR!.ads), adsFact: round(fact!.ads), tax: round(r.tax), payout: round(r.payout),
-          all: round(r.comm + r.logi + r.acq + r.fees + r.ret + r.xdock + r.shop + r.ads + r.tax + r.cost),
+          adsPlan: round(planR!.ads), adsFact: round(fact!.ads), nbPlan: round(planR!.nb), nbFact: round(fact!.nb), tax: round(r.tax), payout: round(r.payout),
+          all: round(r.comm + r.logi + r.acq + r.fees + r.ret + r.xdock + r.shop + r.ads + r.nb + r.tax + r.cost),
           profitFact: noCost ? null : round(fact!.profit), profitPlan: noCost ? null : round(planR!.profit), marginFact: noCost ? null : fact!.margin, marginPlan: noCost ? null : planR!.margin,
           roi: u.cost && !noCost ? fact!.profit / u.cost : null,
           profitOrg: noCost ? null : round(org!.profit), marginOrg: noCost ? null : org!.margin, profitAd: adSale && !noCost ? round(adSale.profit) : null, marginAd: noCost ? null : adSale?.margin ?? null, adPerOrder: adPerOrder != null ? round(adPerOrder) : null, cpoPerUnit: round(cpoPerUnit),
           minPrice: noCost ? null : minPrice(uA, adsPlan, target, tax, c.s.margin), breakEven: noCost ? null : minPrice(uA, adsPlan, 0, tax, c.s.margin), maxDrr: noCost ? null : maxAds(uA, price, target, tax, c.s.margin),
         },
-        dayProfit: fact && !noCost ? round(fact.profit * (u.orders / days) * u.buyout) : null,
+        dayProfit: fact && !noCost ? round(fact.profit * (u.orders / days) * u.bo) : null,
       };
     }).sort((a, b) => b.perDay * b.price - a.perDay * a.price);
     return { from, to, rows, xdockOn: c.xd.on, sync: sync.status() };
@@ -575,13 +626,14 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     };
     const now = adsAt(win);
     const drr = now.rate;
-    const uA = { ...u, adsBo: u.buyout }; // реклама на проданную штуку — с поправкой на выкуп
+    const uA = u; // невыкупы — отдельной строкой (nbK, nbLogi)
     let pSpend = 0, pAlloc = 0; for (const d of days) { pSpend += c.raw.funBy.get(`${sku}|${d}`)?.spendClick ?? 0; pAlloc += clickOf(d); }
-    const ads = { win, to: q.to, ...now, buyout: u.buyout, byWin: Object.fromEntries([7, 14, 30].map((w) => [w, adsAt(w)])), period: { spend: round(pSpend), alloc: round(pAlloc) } };
+    const ads = { win, to: q.to, ...now, buyout: u.bo, byWin: Object.fromEntries([7, 14, 30].map((w) => [w, adsAt(w)])), period: { spend: round(pSpend), alloc: round(pAlloc) } };
     const charts = await host.charts?.(sku, q.from, q.to).catch(() => null) ?? null;
     const actions = await catalog.actionsOf(sku).catch(() => []);
     return {
       product: p, price: pr, actions,
+      nb: c.nb.get(sku) ?? null,
       xdock: { on: c.xd.on, mode: c.s.xdock.mode, hasFact: c.xd.hasFact, ...(c.xd.by.get(sku) ?? {}) },
       model: { ...u, cost: c.costAt(sku, q.to), costSource: c.costSource(sku), site7: (() => { let b = 0, n = 0; for (const d of dateRange(addDays(q.to, -6), q.to)) { const a = c.raw.accBy.get(`${sku}|${d}`); if (a) { b += a.buyer; n += a.qty; } } return n > 0 && b > 0 ? b / n : null; })() },
       plan: { adsPlan, target, drr, perDay, elasticity: e, elasticityDefault: c.s.defaults.elasticity, sellPrice: price },
