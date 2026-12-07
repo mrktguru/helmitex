@@ -74,6 +74,27 @@ export function createCatalog(host: AnalyticsHost) {
     return by;
   });
 
+  // Литраж по габаритам товара в Ozon (offer_id → л) — для кросс-докинга; ручная правка — в настройках (volumes)
+  const UNIT_MM: Record<string, number> = { mm: 1, cm: 10, in: 25.4 };
+  const volumes = cached<Map<string, number>>(6 * 3600_000, async () => {
+    const offers = (await products.get()).map((p) => p.offerId).filter(Boolean) as string[];
+    const by = new Map<string, number>();
+    for (let i = 0; i < offers.length; i += 1000) {
+      let lastId = '';
+      for (let k = 0; k < 20; k++) {
+        const r = await host.seller<any>('/v4/product/info/attributes', { filter: { offer_id: offers.slice(i, i + 1000), visibility: 'ALL' }, limit: 1000, ...(lastId ? { last_id: lastId } : {}) });
+        for (const it of r.result ?? []) {
+          const f = UNIT_MM[String(it.dimension_unit ?? 'mm')] ?? 1;
+          const l = (num(it.height) * f) * (num(it.width) * f) * (num(it.depth) * f) / 1e6;
+          if (l > 0) by.set(String(it.offer_id), Math.round(l * 100) / 100);
+        }
+        if ((r.result ?? []).length < 1000 || !r.last_id) break;
+        lastId = String(r.last_id);
+      }
+    }
+    return by;
+  });
+
   // Акции продавца: участие и кандидаты по каждому товару
   const actions = cached<{ id: number; title: string; type: string; dateEnd: string; on: Map<number, { price: number; max: number; base: number }>; cand: Map<number, { max: number }> }[]>(10 * 60_000, async () => {
     const r = await host.sellerGet<any>('/v1/actions');
@@ -169,6 +190,6 @@ export function createCatalog(host: AnalyticsHost) {
     }
     actions.reset(); prices.reset();
   }
-  return { products, prices, actions, product, priceOf, actionsOf, updatePrice, setAction };
+  return { products, prices, volumes, actions, product, priceOf, actionsOf, updatePrice, setAction };
 }
 export type Catalog = ReturnType<typeof createCatalog>;

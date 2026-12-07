@@ -34,12 +34,13 @@ export interface Money {
   comm: number; logi: number; acq: number; fees: number; ret: number; // Ozon
   ads: number; adsClick: number; adsOrder: number; // реклама (ads — всего, включая adsAll)
   adsAll: number; // оплата за заказ кампаний «все товары» — без разбивки по товарам, только на уровне магазина
-  shop: number; // подписки и прочие расходы магазина (доля)
+  shop: number; // подписки и прочие расходы магазина — только на уровне магазина (фактом), в юнит-экономику не входят
+  xdock: number; // кросс-докинг по товарам — оценка (литраж × тариф); на уровне магазина вместо неё факт в shop
   cost: number; // себестоимость
   bonus: number; // компенсация скидки Ozon, ожидается отдельно (уже учтена в payout)
   taxBase: number; // налоговая база: оплачено покупателем, ₽ (меньше rev на баллы за скидки)
 }
-export const zeroMoney = (): Money => ({ units: 0, rev: 0, comm: 0, logi: 0, acq: 0, fees: 0, ret: 0, ads: 0, adsClick: 0, adsOrder: 0, adsAll: 0, shop: 0, cost: 0, bonus: 0, taxBase: 0 });
+export const zeroMoney = (): Money => ({ units: 0, rev: 0, comm: 0, logi: 0, acq: 0, fees: 0, ret: 0, ads: 0, adsClick: 0, adsOrder: 0, adsAll: 0, shop: 0, xdock: 0, cost: 0, bonus: 0, taxBase: 0 });
 export function addMoney(a: Money, b: Money, k = 1): Money {
   const o = { ...a };
   for (const key of Object.keys(o) as (keyof Money)[]) o[key] += b[key] * k;
@@ -47,7 +48,7 @@ export function addMoney(a: Money, b: Money, k = 1): Money {
 }
 
 export interface Result extends Money {
-  payout: number; // к выплате от Ozon = выручка − комиссия − логистика − эквайринг − сборы − возвраты
+  payout: number; // к выплате от Ozon = выручка − комиссия − логистика − эквайринг − сборы − возвраты − кросс-докинг
   gross: number; // прибыль до рекламы и налога
   pre: number; // прибыль до налога
   tax: number; net: number; // налог, чистая прибыль
@@ -55,10 +56,10 @@ export interface Result extends Money {
   margin: number | null; perUnit: number | null;
 }
 export function finish(m: Money, tax: TaxPeriod, mc: MarginCfg): Result {
-  const payout = m.rev - m.comm - m.logi - m.acq - m.fees - m.ret;
+  const payout = m.rev - m.comm - m.logi - m.acq - m.fees - m.ret - m.xdock;
   const gross = payout - m.shop - m.cost;
   const pre = gross - m.ads;
-  const t = taxOf(tax, m.taxBase, pre, m.comm + m.logi + m.acq + m.fees + m.ret + m.ads + m.shop);
+  const t = taxOf(tax, m.taxBase, pre, m.comm + m.logi + m.acq + m.fees + m.ret + m.xdock + m.ads + m.shop);
   const net = pre - t;
   const profit = mc.afterTax ? net : pre;
   const base = mc.mode === 'price' ? m.rev : mc.mode === 'payout' ? payout : m.cost;
@@ -70,7 +71,8 @@ export interface UnitModel {
   commRate: number; // комиссия, доля цены продажи
   logi: number; ret: number; fees: number; // ₽ на шт
   acqRate: number; // эквайринг, доля цены продажи
-  shopRate: number; // подписки и прочее, доля выручки
+  shopRate: number; // подписки и прочее, доля выручки — с 07.12.2026 всегда 0: расходы магазина только в Сводке
+  xdock?: number; // кросс-докинг на 1 шт (оценка), ₽
   cost: number; buyout: number;
   buyerRate: number; // оплачено покупателем ÷ цена продажи — доля цены, с которой берётся налог
   adsBo?: number; // выкуп для рекламы: реклама на проданную штуку = цена × ДРР ÷ выкуп (клики за невыкупленные заказы тоже оплачены); нет — без поправки
@@ -78,7 +80,7 @@ export interface UnitModel {
 export function unitAt(u: UnitModel, price: number, adsShare: number, tax: TaxPeriod, mc: MarginCfg): Result {
   const m: Money = {
     units: 1, rev: price, comm: price * u.commRate, logi: u.logi, acq: price * u.acqRate, fees: u.fees, ret: u.ret,
-    ads: price * adsShare / (u.adsBo || 1), adsClick: 0, adsOrder: 0, adsAll: 0, shop: price * u.shopRate, cost: u.cost, bonus: 0, taxBase: price * u.buyerRate,
+    ads: price * adsShare / (u.adsBo || 1), adsClick: 0, adsOrder: 0, adsAll: 0, shop: price * u.shopRate, xdock: u.xdock ?? 0, cost: u.cost, bonus: 0, taxBase: price * u.buyerRate,
   };
   return finish(m, tax, mc);
 }

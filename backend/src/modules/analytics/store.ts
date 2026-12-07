@@ -1,6 +1,7 @@
 // Настройки модуля и себестоимость (таблицы UeSetting, UeCost)
 import type { AnalyticsHost } from './types';
 import { DEFAULT_MARGIN, DEFAULT_TAX, MarginCfg, TaxPeriod } from './economics';
+import { DEFAULT_XDOCK, XdockCfg } from './crossdock';
 
 export type FeeCat = 'acq' | 'fees' | 'subscription' | 'shop' | 'ads' | 'ignore';
 export interface FeeType { label: string; cat: FeeCat }
@@ -17,7 +18,7 @@ const CAT_BY_CODE: Record<string, FeeCat> = {
 export const DEFAULT_FEE_TYPES: Record<string, FeeType> = {};
 export const DEFAULT_DEFAULTS: Defaults = { adsPlan: 0.15, elasticity: -1.5, window: 14 };
 
-export interface Settings { tax: TaxPeriod[]; margin: MarginCfg; feeTypes: Record<string, FeeType>; skus: Record<string, SkuPlan>; defaults: Defaults }
+export interface Settings { tax: TaxPeriod[]; margin: MarginCfg; feeTypes: Record<string, FeeType>; skus: Record<string, SkuPlan>; defaults: Defaults; xdock: XdockCfg; volumes: Record<string, number> }
 
 export function createStore(host: AnalyticsHost) {
   const db = host.prisma;
@@ -39,10 +40,11 @@ export function createStore(host: AnalyticsHost) {
   }
   async function settings(): Promise<Settings> {
     await loadDict();
-    const [tax, margin, feeTypes, skus, defaults] = await Promise.all([
+    const [tax, margin, feeTypes, skus, defaults, xdock, volumes] = await Promise.all([
       get('tax', DEFAULT_TAX), get('margin', DEFAULT_MARGIN), get('feeTypes', {} as Record<string, FeeType>), get('skus', {} as Record<string, SkuPlan>), get('defaults', DEFAULT_DEFAULTS),
+      get('xdock', DEFAULT_XDOCK), get('volumes', {} as Record<string, number>), // volumes — литраж товара, ручная правка (л)
     ]);
-    return { tax: tax.length ? tax : DEFAULT_TAX, margin: { ...DEFAULT_MARGIN, ...margin }, feeTypes: { ...DEFAULT_FEE_TYPES, ...feeTypes }, skus, defaults: { ...DEFAULT_DEFAULTS, ...defaults } };
+    return { tax: tax.length ? tax : DEFAULT_TAX, margin: { ...DEFAULT_MARGIN, ...margin }, feeTypes: { ...DEFAULT_FEE_TYPES, ...feeTypes }, skus, defaults: { ...DEFAULT_DEFAULTS, ...defaults }, xdock: { ...DEFAULT_XDOCK, ...xdock }, volumes };
   }
   const feeType = (s: Settings, key: string): FeeType & { code?: string } => {
     const id = key.split(':')[1]; const d = dict?.byId.get(id);

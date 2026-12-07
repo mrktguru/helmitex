@@ -161,7 +161,7 @@ function MarginHint({ m, cfg, split }: { m: any; cfg?: { mode: 'roi' | 'price' |
   const base = mode === 'price' ? m.rev : mode === 'payout' ? m.payout : m.cost;
   const baseL = mode === 'price' ? 'выручка' : mode === 'payout' ? 'к выплате от Ozon' : 'себестоимость';
   const L: [string, number, 'line' | 'sum' | 'total'][] = [
-    ['Выручка', m.rev, 'line'], ['Комиссия Ozon', -m.comm, 'line'], ['Логистика и доставка', -m.logi, 'line'], ['Эквайринг', -m.acq, 'line'], ['Сборы Ozon по товарам', -m.fees, 'line'], ['Возвраты и невыкупы', -m.ret, 'line'],
+    ['Выручка', m.rev, 'line'], ['Комиссия Ozon', -m.comm, 'line'], ['Логистика и доставка', -m.logi, 'line'], ['Эквайринг', -m.acq, 'line'], ['Сборы Ozon по товарам', -m.fees, 'line'], ['Возвраты и невыкупы', -m.ret, 'line'], ...(m.xdock ? [['Кросс-докинг (оценка по товарам)', -m.xdock, 'line']] as [string, number, 'line'][] : []),
     ['= К выплате от Ozon', m.payout, 'sum'], ['Подписки и расходы магазина', -m.shop, 'line'], ['Себестоимость', -m.cost, 'line'],
     ['= Прибыль до рекламы', m.gross, 'sum'],
     ...(split ? [[`Клики — на заказы (ставка ${split.win} дн.)`, -split.alloc, 'line'], ['Оплата за заказ и прочая реклама', -(m.ads - m.adsClick), 'line'], ['= Прибыль заказов периода', m.gross - split.alloc - (m.ads - m.adsClick), 'sum'], ['Клики — разница по времени', split.resid, 'line']] as [string, number, 'line' | 'sum' | 'total'][]

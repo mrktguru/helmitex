@@ -8,6 +8,8 @@ import type { Catalog } from './catalog';
 import { AnalyticsError } from './catalog';
 import type { Basis, Scheme, Service } from './service';
 import { addDays, todayMsk } from './sync';
+import { XDOCK_ZONES } from './crossdock';
+import { XDOCK_TARIFFS_DATE } from './xdockTariffs';
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 const h = (fn: (req: Request, res: Response) => Promise<unknown>) => async (req: Request, res: Response, next: NextFunction) => {
@@ -89,6 +91,7 @@ export function createRouter(host: AnalyticsHost, store: Store, sync: Sync, cata
     res.json({
       settings: s,
       products: products.map((p) => ({ sku: p.sku, name: p.name, offerId: p.offerId, image: p.image, costs: costs.history.get(p.sku) ?? [], plan: s.skus[p.sku] ?? {} })),
+      xdockZones: XDOCK_ZONES, xdockTariffsDate: XDOCK_TARIFFS_DATE,
       feeTypes: seen.map((x) => ({ key: x.field, amount: Math.round(-(x._sum.amount ?? 0)), ...store.feeType(s, x.field) })).sort((a, b) => b.amount - a.amount),
     });
   }));
@@ -99,6 +102,11 @@ export function createRouter(host: AnalyticsHost, store: Store, sync: Sync, cata
       margin: z.object({ mode: z.enum(['price', 'payout', 'roi']), afterTax: z.boolean(), target: z.number() }).optional(),
       feeTypes: z.record(z.object({ label: z.string(), cat: z.enum(['acq', 'fees', 'subscription', 'shop', 'ads', 'ignore']) })).optional(),
       defaults: z.object({ adsPlan: z.number().min(0).max(1), elasticity: z.number().min(-5).max(0), window: z.number().int().min(7).max(60) }).optional(),
+      xdock: z.object({
+        mode: z.enum(['auto', 'on', 'off']), pack: z.enum(['box', 'pallet']),
+        zones: z.array(z.object({ zone: z.string().refine((x) => XDOCK_ZONES.includes(x), 'Нет такой зоны в тарифах'), share: z.number().min(0).max(100) })).max(20),
+        placeFee: z.number().min(0).max(10000), pvzFee: z.number().min(0).max(10000), perPlace: z.number().min(1).max(10000),
+      }).optional(),
     }).parse(req.body);
     for (const [k, v] of Object.entries(d)) if (v != null) await store.set(k, v);
     res.json({ ok: true });
@@ -108,6 +116,13 @@ export function createRouter(host: AnalyticsHost, store: Store, sync: Sync, cata
     const skus = await store.get<Record<string, any>>('skus', {});
     skus[req.params.sku] = { ...(skus[req.params.sku] ?? {}), ...d };
     await store.set('skus', skus); res.json({ ok: true });
+  }));
+  // литраж товара (л) для кросс-докинга: null — вернуть габариты из Ozon
+  r.put('/volume/:sku', h(async (req, res) => {
+    const d = z.object({ liters: z.number().positive().max(10000).nullable() }).parse(req.body);
+    const v = await store.get<Record<string, number>>('volumes', {});
+    if (d.liters == null) delete v[req.params.sku]; else v[req.params.sku] = d.liters;
+    await store.set('volumes', v); res.json({ ok: true });
   }));
   r.put('/cost/:sku', h(async (req, res) => {
     const d = z.object({ from: z.string().regex(ISO), cost: z.number().min(0), toOzon: z.boolean().optional() }).parse(req.body);

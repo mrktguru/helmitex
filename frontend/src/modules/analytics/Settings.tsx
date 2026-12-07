@@ -29,6 +29,9 @@ export default function Settings({ api }: { api: AnalyticsApi }) {
         <Panel title="Маржинальность">
           <MarginForm m={s.margin} defaults={s.defaults} save={save} />
         </Panel>
+        <Panel title="Кросс-докинг" right={<span className="text-xs text-slate-500">тарифы Ozon от {d.xdockTariffsDate?.split('-').reverse().join('.')}</span>}>
+          <XdockForm x={s.xdock} zones={d.xdockZones ?? []} save={save} />
+        </Panel>
       </div>
       <Panel title="Типы начислений Ozon" right={<span className="text-xs text-slate-500">за 60 дней · названия — из справочника Ozon, категорию можно поменять</span>}>
         <FeeTypes list={d.feeTypes} current={s.feeTypes} save={save} />
@@ -39,6 +42,50 @@ export default function Settings({ api }: { api: AnalyticsApi }) {
           <button className={btnS} onClick={async () => { await api.resync(addDays(todayMsk(), -30), todayMsk()); setMsg('Сохранено'); }}>Перезагрузить</button>
         </div>
       </Panel>
+    </div>
+  );
+}
+
+// Кросс-докинг в юнит-экономике: на 1 шт = литраж × тариф за 1 л (кластеры — куда отгружался товар, зоны — по долям) + грузоместо ÷ штук
+function XdockForm({ x, zones, save }: { x: any; zones: string[]; save: (p: Record<string, unknown>) => Promise<void> }) {
+  const [mode, setMode] = useState<string>(x.mode);
+  const [pack, setPack] = useState<string>(x.pack);
+  const [zs, setZs] = useState<{ zone: string; share: string }[]>(x.zones.map((z: any) => ({ zone: z.zone, share: String(z.share) })));
+  const [fees, setFees] = useState({ placeFee: String(x.placeFee), pvzFee: String(x.pvzFee), perPlace: String(x.perPlace) });
+  const sel = 'h-8 border border-slate-300 rounded-md px-2 text-sm bg-white';
+  const sum = zs.reduce((a, z) => a + (parse(z.share) ?? 0), 0);
+  const submit = () => save({ xdock: {
+    mode, pack, zones: zs.filter((z) => z.zone).map((z) => ({ zone: z.zone, share: parse(z.share) ?? 0 })),
+    placeFee: parse(fees.placeFee) ?? 0, pvzFee: parse(fees.pvzFee) ?? 0, perPlace: Math.max(1, parse(fees.perPlace) ?? 1),
+  } });
+  return (
+    <div className="space-y-3 text-sm">
+      <p className="text-xs text-slate-500">Ozon списывает кросс-докинг на поставку, без товара. В юнит-экономике — оценкой на 1 шт: литраж × средний тариф за 1 л + (приём грузоместа + доставка ПВЗ → СЦ) ÷ штук в грузоместе. Тариф взвешен по кластерам, куда отгружался товар (FBO-заказы за 90 дней), и по долям зон приёма. Фактические списания — в Сводке магазина. Литраж — в карточке товара.</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-slate-600">Считать</span>
+        <select className={sel} value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Считать кросс-докинг">
+          <option value="auto">если есть в начислениях</option><option value="on">всегда</option><option value="off">не считать</option>
+        </select>
+        <span className="text-slate-600 ml-2">Упаковка</span>
+        <select className={sel} value={pack} onChange={(e) => setPack(e.target.value)} aria-label="Упаковка"><option value="box">коробка</option><option value="pallet">палета</option></select>
+      </div>
+      <div>
+        <div className="text-[11px] text-slate-500 mb-1">Зоны приёма поставки и доля поставок, %</div>
+        {zs.map((z, i) => (
+          <div key={i} className="flex items-center gap-2 mb-1.5">
+            <select className={clsx(sel, 'flex-1')} value={z.zone} onChange={(e) => setZs(zs.map((y, j) => (j === i ? { ...y, zone: e.target.value } : y)))} aria-label="Зона приёма">
+              {zones.map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+            <input className={clsx(numIn, 'w-16')} value={z.share} onChange={(e) => setZs(zs.map((y, j) => (j === i ? { ...y, share: e.target.value } : y)))} aria-label={`Доля ${z.zone}`} />
+            <button className="text-slate-400 hover:text-red-600 px-1" onClick={() => setZs(zs.filter((_, j) => j !== i))} aria-label={`Убрать ${z.zone}`}>×</button>
+          </div>))}
+        <div className="flex items-center gap-3"><button className="text-xs text-brand-700 hover:underline" onClick={() => setZs([...zs, { zone: zones[0] ?? '', share: '0' }])}>+ зона</button>{Math.abs(sum - 100) > 0.5 && sum > 0 && <span className="text-[11px] text-slate-500">сумма {fmt(sum)}% — доли нормируются</span>}</div>
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        {([['placeFee', 'Приём грузоместа, ₽'], ['pvzFee', 'Доставка ПВЗ → СЦ, ₽'], ['perPlace', 'Штук в грузоместе']] as const).map(([k, l]) => (
+          <label key={k} className="block"><span className="text-[11px] text-slate-500">{l}</span><input className={clsx(numIn, 'w-full mt-0.5')} value={fees[k]} onChange={(e) => setFees({ ...fees, [k]: e.target.value })} /></label>))}
+      </div>
+      <div className="flex justify-end"><button className={btnP} onClick={submit}>Сохранить</button></div>
     </div>
   );
 }

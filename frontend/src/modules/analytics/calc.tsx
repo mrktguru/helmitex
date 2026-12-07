@@ -42,9 +42,9 @@ export default function UnitCalc({ um, t, mc, price0, drr0, target0, onPrice }: 
   const rows: [string, number | null, boolean?, string?][] = u ? [
     ['Цена продажи', u.price, true],
     ['Оплата покупателя · база налога', u.price * (um.buyerRate ?? 1), false, `${pc(um.buyerRate ?? 1, 0)} от цены, по начислениям`],
-    [`Комиссия Ozon ${pc(um.commRate, 1)}`, -u.comm], ['Логистика', -u.logi], [`Эквайринг ${pc(um.acqRate, 1)}`, -u.acq], ['Хранение, сборы, возвраты', -(u.fees + u.ret)],
+    [`Комиссия Ozon ${pc(um.commRate, 1)}`, -u.comm], ['Логистика', -u.logi], [`Эквайринг ${pc(um.acqRate, 1)}`, -u.acq], ['Хранение, сборы, возвраты', -(u.fees + u.ret)], ...(u.xdock ? [['Кросс-докинг (оценка)', -u.xdock] as [string, number]] : []),
     ['= К выплате от Ozon', u.payout, true],
-    [`Реклама · ДРР ${pc(a, 1)} от цены${(um.adsBo ?? 1) < 0.995 ? ` ÷ выкуп ${pc(um.adsBo, 0)}` : ''}`, -u.ads], [`Подписки и прочее ${pc(um.shopRate, 1)}`, -u.shop], [`Налог ${t.rate}%`, -u.tax], ['Себестоимость', -u.cost],
+    [`Реклама · ДРР ${pc(a, 1)} от цены${(um.adsBo ?? 1) < 0.995 ? ` ÷ выкуп ${pc(um.adsBo, 0)}` : ''}`, -u.ads], [`Налог ${t.rate}%`, -u.tax], ['Себестоимость', -u.cost],
     ['= Прибыль с 1 шт', u.profit, true],
   ] : [];
 

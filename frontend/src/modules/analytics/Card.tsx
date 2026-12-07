@@ -174,8 +174,8 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
             <tbody>
               {([
                 ['Цена продажи', (u: any) => u.price, 1], ['Цена на сайте (прогноз)', (u: any) => ((m.site7 ?? m.site) && sell ? u.price * (m.site7 ?? m.site) / sell : null)], [`Комиссия ${pc(m.commRate, 0)}`, (u: any) => -u.comm], ['Логистика', (u: any) => -u.logi],
-                ['Эквайринг', (u: any) => -u.acq], ['Хранение, сборы, возвраты', (u: any) => -(u.fees + u.ret)], ['К выплате от Ozon', (u: any) => u.payout, 1], [`Реклама (план ${pc(adsPlan, 0)}${boTxt})`, (u: any) => -u.ads],
-                ['Подписки и прочее', (u: any) => -u.shop], ['Налог', (u: any) => -u.tax], ['Себестоимость', (u: any) => -u.cost], ['Прибыль / шт · план', (u: any) => u.profit, 1],
+                ['Эквайринг', (u: any) => -u.acq], ['Хранение, сборы, возвраты', (u: any) => -(u.fees + u.ret)], ['Кросс-докинг (оценка)', (u: any) => -u.xdock], ['К выплате от Ozon', (u: any) => u.payout, 1], [`Реклама (план ${pc(adsPlan, 0)}${boTxt})`, (u: any) => -u.ads],
+                ['Налог', (u: any) => -u.tax], ['Себестоимость', (u: any) => -u.cost], ['Прибыль / шт · план', (u: any) => u.profit, 1],
               ] as [string, (u: any) => number | null, number?][]).map(([l, fn, b]) => (
                 <tr key={l} className={clsx('border-t border-slate-100', b && 'font-semibold')}><td className="py-1.5 pr-4 whitespace-nowrap">{l}</td>
                   {scen.map(([k, p], i) => { const u = p ? unitAt(um, p, adsPlan, t, mc) : null; const v = u ? fn(u) : null; return <td key={k} className={clsx('text-right px-3 font-mono tabular-nums', i === 0 && 'bg-slate-50', neg(v))}>{rub(v, v != null && Math.abs(v) < 20 ? 1 : 0)}</td>; })}</tr>))}
@@ -218,6 +218,7 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
               ['Факт за 28 дн.: комиссия', pc(m.commRate, 1)], ['Факт за 28 дн.: логистика на шт', rub(m.logi)], ['Выкуп (начислено ÷ заказано)', pc(m.buyout, 0)],
             ] as [string, string][]).map(([l, v]) => <div key={l} className="flex justify-between gap-3"><span>{l}</span><span className="font-mono text-right">{v}</span></div>)}
           </div> : <p className="text-sm text-slate-500">Нет данных Ozon.</p>}
+          <XdockBox key={sku} x={d.xdock} api={api} sku={sku} reload={reload} />
         </Panel>
       </div>
 
@@ -307,6 +308,36 @@ function AdsPanel({ a, um, sell, t, mc, target, win, setWin }: { a: any; um: Uni
         <p className="text-[11px] text-slate-500 mt-1.5">Ставка = расход на рекламу товара за окно ÷ выручка всех его заказов (и рекламных, и органических) — так каждый заказ получает долю рекламы пропорционально цене. 7 дн. быстро реагирует на смену ставок, 30 дн. дольше помнит распродажи и старые ставки.</p>
       </div>
     </Panel>
+  );
+}
+// Кросс-докинг на 1 шт: литраж (из габаритов Ozon, можно поправить) × взвешенный тариф + грузоместо ÷ штук
+function XdockBox({ x, api, sku, reload }: { x: any; api: AnalyticsApi; sku: string; reload: () => void }) {
+  const [v, setV] = useState(x?.liters != null ? String(x.liters) : '');
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
+  if (!x) return null;
+  const box = 'mt-3 pt-3 border-t border-slate-100 text-sm';
+  if (!x.on) return <div className={box}><div className="font-medium">Кросс-докинг</div><p className="text-xs text-slate-500 mt-0.5">Не считается: {x.mode === 'off' ? 'выключен в настройках' : 'в начислениях магазина его нет'}.</p></div>;
+  const save = async (liters: number | null) => { setBusy(true); setErr(''); try { await api.setVolume(sku, liters); reload(); } catch (e: any) { setErr(e.message); } setBusy(false); };
+  const how = x.weights === 'sku' ? 'по кластерам, куда отгружался товар' : x.weights === 'shop' ? 'по кластерам магазина (у товара мало FBO-заказов)' : 'среднее по кластерам';
+  const n = parse(v);
+  return (
+    <div className={box}>
+      <div className="flex items-baseline justify-between gap-2"><span className="font-medium">Кросс-докинг</span><span className="font-mono font-semibold">{x.perFbo != null ? `${rub(x.perFbo, 1)} / шт` : '—'}</span></div>
+      <div className="flex items-center gap-1.5 mt-2">
+        <span className="text-slate-600 mr-auto">Литраж</span>
+        <input className="w-20 h-7 text-right border border-slate-300 rounded px-1.5 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-brand-300" value={v} inputMode="decimal" onChange={(e) => setV(e.target.value)} aria-label="Литраж товара, л" />
+        <span className="text-slate-500">л</span>
+        <button className="h-7 px-2 rounded border border-slate-300 text-xs hover:bg-slate-50 disabled:opacity-50" disabled={busy || n == null || n <= 0 || n === x.liters} onClick={() => save(n)}>Сохранить</button>
+      </div>
+      <p className="text-[11px] text-slate-500 mt-1">{x.source === 'manual' ? <>указан вручную{x.ozon != null && <> · по габаритам Ozon {fmt(x.ozon, 1)} л — <button className="underline hover:text-brand-700" disabled={busy} onClick={() => { setV(String(x.ozon)); save(null); }}>вернуть</button></>}</> : x.source === 'ozon' ? 'по габаритам товара в Ozon' : <span className="text-amber-700">нет габаритов в Ozon — укажите литраж</span>}</p>
+      {err && <p className="text-xs text-red-700 mt-1">{err}</p>}
+      <div className="space-y-1 mt-2 text-[13px]">
+        <div className="flex justify-between gap-3"><span title={how}>Тариф за 1 л <span className="text-slate-400">· {how}</span></span><span className="font-mono">{x.rate != null ? rub(x.rate, 2) : '—'}</span></div>
+        <div className="flex justify-between gap-3"><span>Приём и доставка грузоместа на 1 шт</span><span className="font-mono">{rub(x.fixed, 1)}</span></div>
+        {x.fboShare < 0.995 && <div className="flex justify-between gap-3"><span>Доля FBO в продажах <span className="text-slate-400">· FBS без кросс-докинга</span></span><span className="font-mono">{pc(x.fboShare, 0)}</span></div>}
+        {x.top?.length > 0 && <p className="text-[11px] text-slate-500">Кластеры: {x.top.map((c: any) => `${c.name} ${fmt(c.q)}`).join(' · ')} шт за 90 дн.</p>}
+      </div>
+    </div>
   );
 }
 function ActionBox({ a, um, adsPlan, t, mc, target, onToggle, onPrice }: { a: any; um: UnitModel; adsPlan: number; t: any; mc: any; target: number; onToggle: (on: boolean, price: number | null) => void; onPrice: (p: number) => void }) {

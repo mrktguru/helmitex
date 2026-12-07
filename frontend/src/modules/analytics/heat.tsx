@@ -13,7 +13,7 @@ export function derive(b: Row): Row {
   return {
     ...b, org, ctr: div(b.pdp, b.views), cartConv: div(b.carts, b.pdp), buyConv: div(b.orders, b.carts), orgShare: div(org, b.orders),
     avg: div(b.ordRev, b.orders), drr: div(b.ads, b.ordRev), cpo: div(b.ads, b.orders), cpc: div(b.adsClick, b.adClicks),
-    site: b.site ?? (b.buyer && b.units > 0 ? b.buyer / b.units : null), costAll: b.comm + b.logi + b.acq + b.fees + b.ret,
+    site: b.site ?? (b.buyer && b.units > 0 ? b.buyer / b.units : null), costAll: b.comm + b.logi + b.acq + b.fees + b.ret + (b.xdock ?? 0),
   };
 }
 const n0 = (v: number | null) => fmt(v);

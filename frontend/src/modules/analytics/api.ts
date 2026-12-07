@@ -20,6 +20,7 @@ export function createAnalyticsApi(request: Request, base = '/analytics') {
     saveSettings: (d: Record<string, unknown>) => send('PUT', '/settings', d),
     plan: (sku: string, d: { adsPlan?: number; target?: number }) => send('PUT', `/plan/${sku}`, d),
     setCost: (sku: string, d: { from: string; cost: number; toOzon?: boolean }) => send('PUT', `/cost/${sku}`, d),
+    setVolume: (sku: string, liters: number | null) => send('PUT', `/volume/${sku}`, { liters }),
     deleteCost: (sku: string, from: string) => send('DELETE', `/cost/${sku}/${from}`),
     resync: (from: string, to: string) => send('POST', '/resync', { from, to }),
     // win — окно ставки рекламы за клики (7 / 14 / 30 дней), clicks: 0 — клики не в заказах
