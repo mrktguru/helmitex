@@ -435,19 +435,22 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     const to = q.to ?? todayMsk(), from = q.from ?? addDays(to, -(q.window - 1));
     const c = await context(from, to, q.scheme);
     const um = unitModels(c.raw, c.s, c.skus, from, to, c.prices, c.offers, c.costAt); // окно таблицы
+    // реклама — как в карточке и «Заказах»: ставка товара за окно (клики ÷ выручка всех заказов + оплата за заказ), на проданную штуку ÷ выкуп
+    const ar = await adRates(c.skus, from, to, q.window);
     const rows = c.products.map((p) => {
       const w = um.get(p.sku)!; const u = { ...c.um.get(p.sku)!, site: w.site, orders: w.orders, adOrders: w.adOrders, adsClick: w.adsClick, ordRev: w.ordRev, ads: w.ads, units: w.units };
       const pr = p.offerId ? c.prices.get(p.offerId) : undefined;
       const plan = c.s.skus[p.sku] ?? {};
       const adsPlan = plan.adsPlan ?? c.s.defaults.adsPlan, target = plan.target ?? c.s.margin.target;
       const price = pr?.sellerPrice || (u.orders ? u.ordRev / u.orders : 0);
-      const drr = u.ordRev > 0 ? u.ads / u.ordRev : 0;
+      const rt = ar.rate(p.sku, to, q.window), rx = ar.sum(p.sku, to, rt.w);
+      let cpo = 0; for (let i = 0; i < rt.w; i++) cpo += c.raw.adoBy.get(`${p.sku}|${addDays(to, -i)}`) ?? 0;
+      const drr = rt.t + (rx.r > 0 ? cpo / rx.r : 0);
       const days = dateRange(from, to).length;
       const tax = taxFor(c.s.tax, to);
-      // факт: реклама в ₽ на заказ (как у рекламной продажи) — при 100% рекламных заказов смешанная = рекламная
-      const adsPerOrderAll = u.orders > 0 ? u.ads / u.orders : 0;
+      const uA = { ...u, adsBo: u.buyout }; // реклама на проданную штуку — с поправкой на выкуп (как в карточке)
       const noCost = c.costAt(p.sku, to) == null;
-      const fact = price ? unitAt(u, price, adsPerOrderAll / price, tax, c.s.margin) : null, planR = price ? unitAt(u, price, adsPlan, tax, c.s.margin) : null;
+      const fact = price ? unitAt(uA, price, drr, tax, c.s.margin) : null, planR = price ? unitAt(uA, price, adsPlan, tax, c.s.margin) : null;
       // органическая продажа — без рекламы; рекламная — весь расход окна на рекламный заказ
       const adPerOrder = u.adOrders > 0 ? u.adsClick / u.adOrders : null;
       const cpoPerUnit = u.orders > 0 ? (u.ads - u.adsClick) / u.orders : 0; // оплата за заказ на 1 заказ — пока не делится между органикой и рекламой
@@ -465,7 +468,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
           profitFact: noCost ? null : round(fact!.profit), profitPlan: noCost ? null : round(planR!.profit), marginFact: noCost ? null : fact!.margin, marginPlan: noCost ? null : planR!.margin,
           roi: u.cost && !noCost ? fact!.profit / u.cost : null,
           profitOrg: noCost ? null : round(org!.profit), marginOrg: noCost ? null : org!.margin, profitAd: adSale && !noCost ? round(adSale.profit) : null, marginAd: noCost ? null : adSale?.margin ?? null, adPerOrder: adPerOrder != null ? round(adPerOrder) : null, cpoPerUnit: round(cpoPerUnit),
-          minPrice: noCost ? null : minPrice(u, adsPlan, target, tax, c.s.margin), breakEven: noCost ? null : minPrice(u, adsPlan, 0, tax, c.s.margin), maxDrr: noCost ? null : maxAds(u, price, target, tax, c.s.margin),
+          minPrice: noCost ? null : minPrice(uA, adsPlan, target, tax, c.s.margin), breakEven: noCost ? null : minPrice(uA, adsPlan, 0, tax, c.s.margin), maxDrr: noCost ? null : maxAds(uA, price, target, tax, c.s.margin),
         },
         dayProfit: fact && !noCost ? round(fact.profit * (u.orders / days) * u.buyout) : null,
       };
