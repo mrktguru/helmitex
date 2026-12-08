@@ -24,6 +24,7 @@ export interface PriceInfo {
   productId: number; offerId: string; price: number; oldPrice: number; minPrice: number; sellerPrice: number; netPrice: number; vat: number;
   autoAction: boolean; autoAdd: boolean; acquiring: number;
   commFbo: number; commFbs: number; lastMile: number; flowMin: number; flowMax: number; returnFlow: number;
+  fbsLastMile: number; fbsFlowMin: number; fbsFlowMax: number; fbsFirstMile: number; // тарифы FBS: последняя миля, магистраль мин/макс, первая миля (среднее)
   index: { color: string | null; ozonMin: number | null; extMin: number | null; selfMin: number | null };
   ozonPromo: string[]; // акции и программы за счёт Ozon
 }
@@ -63,6 +64,8 @@ export function createCatalog(host: AnalyticsHost) {
           autoAction: !!p.auto_action_enabled, autoAdd: !!p.auto_add_to_ozon_actions_list_enabled, acquiring: num(it.acquiring),
           commFbo: num(c.sales_percent_fbo) / 100, commFbs: num(c.sales_percent_fbs) / 100, lastMile: num(c.fbo_deliv_to_customer_amount),
           flowMin: num(c.fbo_direct_flow_trans_min_amount), flowMax: num(c.fbo_direct_flow_trans_max_amount), returnFlow: num(c.fbo_return_flow_amount),
+          fbsLastMile: num(c.fbs_deliv_to_customer_amount), fbsFlowMin: num(c.fbs_direct_flow_trans_min_amount), fbsFlowMax: num(c.fbs_direct_flow_trans_max_amount),
+          fbsFirstMile: (num(c.fbs_first_mile_min_amount) + num(c.fbs_first_mile_max_amount)) / 2,
           index: {
             color: INDEX_COLOR[ix.color_index] ?? null,
             ozonMin: num(ix.ozon_index_data?.min_price) || null, extMin: num(ix.external_index_data?.min_price) || null, selfMin: num(ix.self_marketplaces_index_data?.min_price) || null,

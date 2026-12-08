@@ -101,7 +101,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
   function unitModels(raw: Raw, s: Settings, skus: string[], from: string, to: string, prices: Map<string, PriceInfo>, offers: Map<string, string | null>, costAt: (sku: string, d: string) => number | null, xd?: Map<string, XdockSku>, nbm?: Map<string, NbSku>) {
     const days = dateRange(from, to);
     const isRetLogi = (k: string) => /ReturnFlowLogistic|PickUpPointReturnAcceptance/.test(store.feeType(s, k).code ?? '');
-    const out = new Map<string, UnitModel & { orders: number; adOrders: number; adsClick: number; units: number; site: number | null; ordRev: number; ads: number; hasAcc: boolean; bo: number }>();
+    const out = new Map<string, UnitModel & { orders: number; adOrders: number; adsClick: number; units: number; site: number | null; ordRev: number; ads: number; hasAcc: boolean; bo: number; accRev: number }>();
     for (const sku of skus) {
       let acc = zeroMoney(), buyer = 0, orders = 0, adOrders = 0, ordRev = 0, ads = 0, adsClick = 0, ordersLag = 0, retLogi = 0;
       for (const d of days) {
@@ -128,7 +128,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
         nbK: (1 - bo) / bo, nbLogi, bo,
         // доля цены, которую платит покупатель (база налога); нет начислений — с полной цены
         buyerRate: acc.rev > 0 && buyer > 0 ? Math.min(1, buyer / acc.rev) : 1,
-        orders, adOrders, adsClick, units: acc.units, site: acc.units > 0 && buyer ? buyer / acc.units : null, ordRev, ads, hasAcc,
+        orders, adOrders, adsClick, units: acc.units, site: acc.units > 0 && buyer ? buyer / acc.units : null, ordRev, ads, hasAcc, accRev: acc.rev,
       });
     }
     return out;
@@ -542,11 +542,57 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     return [...by].map(([k, v]) => ({ key: k, ...store.feeType(c.s, k), amount: round(v) })).sort((a, b) => b.amount - a.amount);
   }
 
+  // ───────── Модель артикула (решение 08.12.2026) ─────────
+  // Экономика одной проданной штуки при нормальной работе: комиссия, логистика до покупателя, эквайринг, кросс-докинг (норматив),
+  // реклама, налог, себестоимость. Затраты Ozon — по факту товара, если продано ≥ 30 шт за 28 дней (иначе ≥ 30 шт за 90 дней),
+  // иначе по тарифам Ozon для его схемы. Невыкупы, возвраты после покупки, размещение, утилизация, упаковка — НЕ в модели, а фактом рядом.
+  type UM = ReturnType<typeof unitModels> extends Map<string, infer V> ? V : never;
+  const MODEL_MIN_UNITS = 30;
+  function skuModel(pr: PriceInfo | undefined, u28: UM, u90: UM, nb: NbSku | undefined, xdock: number) {
+    const fboN = nb ? nb.fbo.d + nb.fbo.c : 0, fbsN = nb ? nb.fbs.d + nb.fbs.c : 0;
+    const s = fboN + fbsN > 0 ? fboN / (fboN + fbsN) : 1;
+    const tariff = pr ? {
+      commRate: s * pr.commFbo + (1 - s) * pr.commFbs,
+      logi: s * (pr.lastMile + (pr.flowMin + pr.flowMax) / 2) + (1 - s) * (pr.fbsLastMile + (pr.fbsFlowMin + pr.fbsFlowMax) / 2 + pr.fbsFirstMile),
+      ret: s * pr.returnFlow + (1 - s) * (pr.fbsFlowMin + pr.fbsFlowMax) / 2, // обратная логистика: FBO — тариф возврата, FBS — средняя магистраль
+      acqRate: pr.sellerPrice > 0 && pr.acquiring > 0 ? pr.acquiring / pr.sellerPrice : 0.01,
+    } : null;
+    const f28 = u28.hasAcc && u28.units >= MODEL_MIN_UNITS, f90 = !f28 && u90.hasAcc && u90.units >= MODEL_MIN_UNITS;
+    const U = f28 ? u28 : f90 ? u90 : null;
+    const src: 'f28' | 'f90' | 'tFBO' | 'tFBS' = f28 ? 'f28' : f90 ? 'f90' : s >= 0.5 ? 'tFBO' : 'tFBS';
+    const buyerRate = u28.hasAcc ? u28.buyerRate : u90.hasAcc ? u90.buyerRate : 1;
+    const base = U ?? (tariff ? null : u28); // нет тарифа — прежние средние
+    const mu: UnitModel = base
+      ? { commRate: base.commRate, logi: Math.max(0, base.logi - (base.nbLogi ?? 0)), ret: 0, fees: 0, acqRate: base.acqRate, shopRate: 0, cost: u28.cost, buyout: 1, buyerRate: base.buyerRate, xdock }
+      : { commRate: tariff!.commRate, logi: tariff!.logi, ret: 0, fees: 0, acqRate: tariff!.acqRate, shopRate: 0, cost: u28.cost, buyout: 1, buyerRate, xdock };
+    // логистика невыкупов на 1 проданную: факт (28 или 90 дней), иначе тариф × доля отказов после отгрузки
+    const after = nb && nb.delivered > 0 ? nb.afterShip / nb.delivered : 0;
+    const nbLogiF = U ? U.nbLogi : u90.hasAcc ? u90.nbLogi : null;
+    const nbLogi = nbLogiF ?? (tariff ? after * (tariff.logi + tariff.ret) : 0);
+    const fact90 = u90.hasAcc && u90.units > 0 ? { qty: u90.units, avgPrice: u90.accRev / u90.units, commRate: u90.commRate, logi: Math.max(0, u90.logi - (u90.nbLogi ?? 0)), acqRate: u90.acqRate } : null;
+    return {
+      mu, src, s, units28: u28.hasAcc ? u28.units : 0, units90: u90.hasAcc ? u90.units : 0, tariff, fact90,
+      nb: nb && nb.delivered + nb.cancelled > 0 ? { ...nb, nbLogi: round(nbLogi, 2), perAfter: after > 0 ? round(nbLogi / after, 2) : 0, logiSrc: nbLogiF != null ? 'факт' : 'тариф' } : null,
+    };
+  }
+
   // ───────── Таблица артикулов: всё на 1 шт ─────────
   async function skus(q: { window: number; scheme: Scheme; from?: string; to?: string }) {
     const to = q.to ?? todayMsk(), from = q.from ?? addDays(to, -(q.window - 1));
-    const c = await context(from, to, q.scheme);
+    const from90 = addDays(to, -89);
+    const c = await context([from, from90].sort()[0], to, q.scheme); // 90 дней — для модели по факту и расходов вне модели
     const um = unitModels(c.raw, c.s, c.skus, from, to, c.prices, c.offers, c.costAt); // окно таблицы
+    const um90 = unitModels(c.raw, c.s, c.skus, from90, to, c.prices, c.offers, c.costAt, c.xd.by, c.nb);
+    // вне модели за 90 дней: возвраты после покупки (выручка − возвращённая комиссия) и сборы по товару (размещение, утилизация, упаковка…)
+    const outOf = (sku: string) => {
+      let returns = 0; const items = new Map<string, number>();
+      for (const d of dateRange(from90, to)) {
+        const a = c.raw.accBy.get(`${sku}|${d}`); if (!a) continue;
+        returns += -((a.parts['ret:buyer'] ?? 0) + (a.parts['ret:bonus'] ?? 0) + (a.parts['ret:coinvest'] ?? 0)) - (a.parts['ret:commission'] ?? 0);
+        for (const [k, v] of Object.entries(a.items)) if (store.feeType(c.s, k).cat === 'fees') items.set(k, (items.get(k) ?? 0) - v);
+      }
+      return { returns, items };
+    };
     // реклама — как в карточке и «Заказах»: ставка товара за окно (клики ÷ выручка всех заказов + оплата за заказ), на проданную штуку ÷ выкуп
     const ar = await adRates(c.skus, from, to, q.window);
     const rows = c.products.map((p) => {
@@ -569,7 +615,11 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       const org = price ? unitAt(u, price, 0, tax, c.s.margin) : null;
       const adSale = price && adPerOrder != null ? unitAt(u, price, adPerOrder / price, tax, c.s.margin) : null;
       const r = fact;
+      const md = skuModel(pr, c.um.get(p.sku)!, um90.get(p.sku)!, c.nb.get(p.sku), c.xd.on ? c.xd.by.get(p.sku)?.perUnit ?? 0 : 0);
+      const o = outOf(p.sku), q90 = md.units90;
+      const out = q90 > 0 ? { qty: q90, returns: round(o.returns / q90, 2), items: [...o.items].filter(([, v]) => Math.abs(v) >= 0.5).map(([k, v]) => ({ key: k, label: store.feeType(c.s, k).label.replace(/\s*\(тип \d+\)$/, ''), amount: round(v / q90, 2) })) } : null;
       return {
+        model: { ...md, mu: { ...md.mu, cost: c.costAt(p.sku, to) ?? 0 } }, out, noCost,
         sku: p.sku, offerId: p.offerId, name: p.name, image: p.image, cost: c.costAt(p.sku, to), costSource: c.costSource(p.sku), netOzon: pr?.netPrice ?? null,
         price, site: u.site, limit: pr?.minPrice ?? null, adsPlan, target, drr, buyout: u.bo, hasAcc: u.hasAcc, nb: c.nb.get(p.sku) ?? null, xd: c.xd.on ? c.xd.by.get(p.sku) ?? null : null,
         perDay: u.orders / days, units: u.units, orgShare: u.orders > 0 ? 1 - u.adOrders / u.orders : null, adOrdersDay: u.adOrders / days,
@@ -585,7 +635,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
         dayProfit: fact && !noCost ? round(fact.profit * (u.orders / days) * u.bo) : null,
       };
     }).sort((a, b) => b.perDay * b.price - a.perDay * a.price);
-    return { from, to, rows, xdockOn: c.xd.on, sync: sync.status() };
+    return { from, to, rows, xdockOn: c.xd.on, tax: taxFor(c.s.tax, to), margin: c.s.margin, sync: sync.status() };
   }
 
   // ───────── Карточка артикула ─────────

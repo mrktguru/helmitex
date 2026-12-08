@@ -1,7 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import type { AnalyticsApi, Scheme } from './api';
+import { unitAt, minPrice, maxAds, type UnitModel, type TaxPeriod, type MarginCfg } from './econ';
 import { Seg, fmt, neg, parse, pc, rub, todayMsk, ProductImg } from './ui';
+
+// «Артикулы» — модель артикула и факт (вариант 4, решение 08.12.2026).
+// Слева модель одной проданной штуки для решений о цене и рекламе: Ozon (комиссия, логистика до покупателя, эквайринг, кросс-докинг), реклама, налог, себестоимость.
+// Затраты Ozon — по факту товара при ≥ 30 продажах за 28 дней (иначе за 90 дней), иначе по тарифам Ozon.
+// Справа факт за 90 дней: невыкупы, расходы вне модели (возвраты после покупки, размещение, утилизация, упаковка), прибыль с их учётом, потери в месяц.
 
 // Значение, которое можно поправить прямо в таблице (пунктир)
 function Editable({ value, suffix = '', onSave, label }: { value: number | null; suffix?: string; onSave: (v: number) => Promise<void>; label: string }) {
@@ -13,119 +19,236 @@ function Editable({ value, suffix = '', onSave, label }: { value: number | null;
     <button type="button" aria-label={`Изменить: ${label}`} onClick={(e) => { e.stopPropagation(); setV(value != null ? String(value) : ''); setEdit(true); }}
       className="font-mono tabular-nums border-b border-dashed border-brand-300 hover:bg-brand-50 rounded-sm px-0.5">{value != null ? fmt(value, 2) : '—'}{suffix}</button>
   );
-  // Enter и потеря фокуса — одно сохранение; не меняли значение — ничего не отправляем
   const save = async () => { if (saving.current) return; const n = parse(v); if (n == null || n === value) { setEdit(false); return; } saving.current = true; setBusy(true); try { await onSave(n); setEdit(false); } catch (e: any) { alert(e.message); } saving.current = false; setBusy(false); };
   return <input autoFocus disabled={busy} value={v} onChange={(e) => setV(e.target.value)} onClick={(e) => e.stopPropagation()} onBlur={save}
     onKeyDown={(e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') setEdit(false); }} aria-label={label}
     className="w-20 h-7 text-right border border-brand-400 rounded px-1.5 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-brand-300" />;
 }
-// Прибыль на 1 шт при текущей цене и одном ДРР (факт или план) — реклама на проданную штуку: цена × ДРР ÷ выкуп, как в карточке
-function UnitProfit({ r, profit, adm }: { r: any; profit: number | null; adm: 'fact' | 'plan' }) {
-  const drr = adm === 'fact' ? r.drr : r.adsPlan; const ads = adm === 'fact' ? r.unit.adsFact : r.unit.adsPlan;
-  return (
-    <div className="flex flex-col items-end leading-tight min-w-[120px]" title={`Цена ${rub(r.price)} − расходы Ozon − реклама ${rub(ads)} (цена × ДРР ${pc(drr, 1)}) − невыкупы ${rub(adm === 'fact' ? r.unit.nbFact : r.unit.nbPlan)} (выкуп ${pc(r.buyout, 0)}) − подписки − налог − себестоимость`}>
-      <span className={clsx('font-mono tabular-nums font-semibold text-[14px]', neg(profit))}>{rub(profit)}</span>
-      <small className="font-mono text-[11px] text-slate-400">при ДРР {pc(drr, 1)}</small>
-    </div>
-  );
-}
-// главная причина отмен (без «прочих»)
-const NBG: Record<string, string> = { delivery: 'срок', price: 'цена', handover: 'отказ' };
-const topNb = (nb: any) => { if (!nb?.cancelled) return ''; const [g, q] = Object.entries(nb.groups as Record<string, number>).filter(([k]) => k !== 'other').sort((a, b) => b[1] - a[1])[0] ?? []; return q ? ` · ${NBG[g!]} ${Math.round((q as number) / nb.cancelled * 100)}%` : ''; };
 const Two = ({ a, b, cls }: { a: React.ReactNode; b?: React.ReactNode; cls?: string }) => (
-  <div className="flex flex-col items-end leading-tight"><span className={clsx('font-mono tabular-nums', cls)}>{a}</span>{b != null && <small className="font-mono text-[11px] text-slate-400">{b}</small>}</div>
+  <div className="flex flex-col items-end leading-tight"><span className={clsx('font-mono tabular-nums', cls)}>{a}</span>{b != null && b !== '' && <small className="font-mono text-[11px] text-slate-500">{b}</small>}</div>
 );
+const minus = (v: number | null | undefined) => (v == null ? '—' : v === 0 ? '0 ₽' : rub(-Math.abs(v)));
+
+type Src = 'f28' | 'f90' | 'tFBO' | 'tFBS';
+const SRC_CLS: Record<Src, string> = { f28: 'bg-emerald-100 text-emerald-800', f90: 'bg-emerald-50 text-emerald-800 ring-1 ring-inset ring-emerald-300', tFBO: 'bg-indigo-100 text-indigo-800', tFBS: 'bg-indigo-100 text-indigo-800' };
+const SRC_TXT: Record<Src, string> = { f28: 'факт 28 дн.', f90: 'факт 90 дн.', tFBO: 'тариф FBO', tFBS: 'тариф FBS' };
+const Badge = ({ cls, children }: { cls: string; children: React.ReactNode }) => <span className={clsx('inline-block text-[11px] leading-5 rounded-full px-2 whitespace-nowrap', cls)}>{children}</span>;
+const NBG: [string, string, string, string][] = [
+  ['delivery', 'Срок доставки, кластеры', 'не устроил срок, не удалось доставить', '#257de0'],
+  ['price', 'Цена', '«нашёл дешевле»', '#f47230'],
+  ['handover', 'Отказ при получении', 'не подошёл, не забрал: логистика туда и обратно', '#00b894'],
+  ['other', 'Прочие отмены', 'без причины, отмены продавцом и Ozon', '#94a3b8'],
+];
+
+// Расчёт строки: модель (реклама — факт или план) + невыкупы и вне модели по факту
+function calc(r: any, adm: 'fact' | 'plan', tax: TaxPeriod, mc: MarginCfg) {
+  const md = r.model; if (!md || !r.price) return null;
+  const mu: UnitModel = md.mu;
+  const drr: number = adm === 'fact' ? r.drr : r.adsPlan;
+  const u = unitAt(mu, r.price, drr, tax, mc);
+  const ozon = u.comm + u.logi + u.acq + u.xdock;
+  const N = md.nb;
+  let nb: null | { b: number; adsSold: number; logiSold: number; sold: number; month: number } = null;
+  if (N) {
+    const k = N.b > 0 ? (1 - N.b) / N.b : 0, perOrder = r.price * drr;
+    const adsSold = perOrder * k, logiSold = N.nbLogi;
+    nb = { b: N.b, adsSold, logiSold, sold: adsSold + logiSold, month: N.cancelled / 3 * perOrder + N.afterShip / 3 * N.perAfter };
+  }
+  const out = r.out ? r.out.returns + r.out.items.reduce((a: number, x: any) => a + x.amount, 0) : null;
+  const profit = r.noCost ? null : u.profit;
+  const profitFact = profit != null ? profit - (nb?.sold ?? 0) - (out ?? 0) : null;
+  const lossMonth = (nb?.month ?? 0) + (out != null && r.out ? out * r.out.qty / 3 : 0);
+  return { r, md, mu, drr, u, ozon, nb, out, profit, profitFact, lossMonth, margin: r.noCost ? null : u.margin };
+}
+type Row = NonNullable<ReturnType<typeof calc>>;
+const topReason = (N: any) => {
+  if (!N?.cancelled) return '';
+  const e = NBG.filter(([k]) => k !== 'other').map(([k, l]) => [l, N.groups[k]] as [string, number]).sort((a, b) => b[1] - a[1])[0];
+  return e && e[1] ? `${e[0].toLowerCase()} ${Math.round(e[1] / N.cancelled * 100)}%` : '';
+};
+const srcHint = (md: any) => (md.src === 'f28' ? `${fmt(md.units28)} шт за 28 дн.` : md.src === 'f90' ? `${fmt(md.units90)} шт за 90 дн.` : md.units28 ? `${fmt(md.units28)} шт за 28 дн.` : md.units90 ? `${fmt(md.units90)} шт за 90 дн.` : 'нет продаж');
 
 export default function SkuTable({ api, scheme, onOpen }: { api: AnalyticsApi; scheme: Scheme; onOpen: (sku: string) => void }) {
-  const [win, setWin] = useState<'7' | '14' | '30'>('7');
+  const [win, setWin] = useState<'7' | '14' | '30'>('30');
   const [adm, setAdm] = useState<'fact' | 'plan'>('fact');
+  const [q, setQ] = useState('');
+  const [open, setOpen] = useState<string | null>(null);
   const [data, setData] = useState<any>(null);
   const [err, setErr] = useState('');
   const [ver, setVer] = useState(0);
   useEffect(() => { let live = true; setErr(''); api.skus({ window: +win, scheme }).then((d) => live && setData(d)).catch((e) => live && setErr(e.message)); return () => { live = false; }; }, [win, scheme, ver]);
   const reload = () => setVer((v) => v + 1);
 
-  const th = 'bg-slate-50 font-medium text-slate-500 text-[11.5px] px-2.5 py-1.5 text-right whitespace-nowrap border-b border-slate-200 sticky top-[29px] z-10';
-  const grp = 'bg-slate-50 text-[11px] uppercase tracking-wider text-brand-700 font-semibold px-2.5 py-1.5 text-center border-b border-slate-200 border-l sticky top-0 z-10';
+  const rows: Row[] = useMemo(() => {
+    if (!data) return [];
+    const s = q.trim().toLowerCase();
+    return (data.rows as any[]).filter((r) => !s || r.name.toLowerCase().includes(s) || r.sku.includes(s)).map((r) => calc(r, adm, data.tax, data.margin)).filter(Boolean) as Row[];
+  }, [data, adm, q]);
+  const noPrice = data ? (data.rows as any[]).filter((r) => !r.price || !r.model) : [];
+  const lossTotal = rows.reduce((a, x) => a + x.lossMonth, 0);
+
+  const th = 'bg-slate-50 font-medium text-slate-500 text-[11px] px-2.5 py-1.5 text-right whitespace-nowrap border-b border-slate-200 sticky top-[29px] z-10';
+  const fth = 'bg-[#f8f5ee] text-[#78603a]';
   const td = 'px-2.5 py-2 text-right whitespace-nowrap border-b border-slate-100 align-middle';
-  const rows: any[] = data?.rows ?? [];
-  // средневзвешенно по штукам
-  const w = rows.reduce((a, r) => a + (r.perDay * r.buyout || 0), 0);
-  const avg = (f: (r: any) => number | null | undefined) => (w ? rows.reduce((a, r) => a + (f(r) ?? 0) * (r.perDay * r.buyout || 0), 0) / w : null);
+  const ftd = 'bg-[#fdfbf7] group-hover:bg-[#f8f5ee]';
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
-        <span className="text-sm text-slate-600">Затраты Ozon и факт ДРР за</span><Seg value={win} options={[['7', '7 дней'], ['14', '14 дней'], ['30', '30 дней']]} onChange={setWin} label="Окно" />
-        <span className="text-sm text-slate-600 ml-2">Прибыль на 1 шт при ДРР</span><Seg value={adm} options={[['fact', 'факт'], ['plan', 'план']]} onChange={setAdm} label="Реклама" />
-        <span className="text-xs text-slate-500 ml-auto">Пунктиром — меняется прямо в таблице · клик по товару — карточка</span>
+        <span className="text-sm text-slate-600">Реклама в модели</span><Seg value={adm} options={[['fact', 'факт'], ['plan', 'план']]} onChange={setAdm} label="Реклама в модели" />
+        <span className="text-sm text-slate-600 ml-2">Ставка рекламы за</span><Seg value={win} options={[['7', '7 дней'], ['14', '14 дней'], ['30', '30 дней']]} onChange={setWin} label="Окно ставки рекламы" />
+        <input value={q} onChange={(e) => setQ(e.target.value)} type="search" placeholder="Поиск по названию или SKU" aria-label="Поиск товара"
+          className="h-8 w-56 border border-slate-300 rounded-lg px-2.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-brand-300" />
+        {data && <span className="text-xs text-slate-500 ml-auto">Потери на невыкупах и вне модели: <b className="font-mono text-slate-700">{rub(lossTotal)}</b> в месяц · клик по строке — подробности</span>}
       </div>
       {err && <p className="text-sm text-red-700 bg-red-50 border border-red-100 rounded-xl px-4 py-3">{err}</p>}
       {!data ? <div className="bg-white rounded-xl border border-slate-200 p-6 text-sm text-slate-500">Считаю…</div> : (
-        <div className="bg-white rounded-xl border border-slate-200 overflow-auto max-h-[75vh]">
+        <div className="bg-white rounded-xl border border-slate-200 overflow-auto max-h-[78vh]">
           <table className="min-w-full border-separate border-spacing-0 text-[13px]">
             <thead>
               <tr>
-                <th className={clsx(grp, 'left-0 z-30 border-l-0')} />
-                <th colSpan={3} className={grp}>Цены</th><th colSpan={6} className={grp}>Ozon на 1 шт</th><th colSpan={2} className={grp}>Реклама на 1 шт</th>
-                <th colSpan={2} className={grp}>Налог и расходы</th><th colSpan={6} className={grp}>Итог на 1 шт</th><th colSpan={3} className={grp}>Объём</th>
+                <th colSpan={8} className="bg-brand-50 text-brand-700 text-xs font-semibold px-2.5 py-1.5 text-left border-b border-slate-200 sticky top-0 z-10">Модель на 1 шт: для решений о цене и рекламе</th>
+                <th className="bg-white w-2.5 p-0 sticky top-0 z-10" />
+                <th colSpan={5} className={clsx(fth, 'text-xs font-semibold px-2.5 py-1.5 text-center border-b border-slate-200 sticky top-0 z-10')}>Факт за 90 дней: что случилось на самом деле</th>
               </tr>
               <tr>
-                <th className={clsx(th.replace('text-right', 'text-left'), 'left-0 z-30')}>Товар</th>
-                <th className={clsx(th, 'border-l')}>Себестоимость</th><th className={th}>Цена продажи</th><th className={th}>На сайте<br />скидка Ozon</th>
-                <th className={clsx(th, 'border-l')}>Комиссия</th><th className={th}>Логистика</th><th className={th}>Эквайринг</th><th className={th}>Хранение<br />и сборы</th><th className={th}>Невыкупы</th><th className={th}>Кросс-<br />докинг</th>
-                <th className={clsx(th, 'border-l')}>План ДРР</th><th className={th}>Факт ДРР<br />{win} дн.</th>
-                <th className={clsx(th, 'border-l')}>Налог</th><th className={th}>Всего<br />расходов</th>
-                <th className={clsx(th, 'border-l')}>К выплате</th><th className={th}>Прибыль<br />на 1 шт</th><th className={th}>Маржа</th><th className={th}>ROI</th><th className={th}>Мин. цена<br />для цели</th><th className={th}>Макс. ДРР<br />для цели</th>
-                <th className={clsx(th, 'border-l')}>Выкуп</th><th className={th}>Заказов<br />в день</th><th className={th}>Прибыль<br />в день</th>
+                <th className={clsx(th, 'text-left left-0 z-30')}>Товар</th><th className={th}>Цена</th><th className={th}>Ozon</th><th className={th}>Реклама</th><th className={th}>Налог<br />и себест.</th>
+                <th className={th}>Прибыль<br />на 1 шт</th><th className={th}>Маржа</th><th className={clsx(th, 'text-left')}>Источник</th>
+                <th className="bg-white w-2.5 p-0 sticky top-[29px] z-10" />
+                <th className={clsx(th, fth)}>Выкуп</th><th className={clsx(th, fth)}>Невыкупы<br />на 1 шт</th><th className={clsx(th, fth)}>Вне модели<br />на 1 шт</th><th className={clsx(th, fth)}>Прибыль<br />с невыкупами</th><th className={clsx(th, fth)}>Потери<br />в месяц</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => { const u = r.unit; const profit = u ? (adm === 'fact' ? u.profitFact : u.profitPlan) : null; const margin = u ? (adm === 'fact' ? u.marginFact : u.marginPlan) : null;
-                return (
-                  <tr key={r.sku} className="group cursor-pointer hover:bg-slate-50/70" onClick={() => onOpen(r.sku)}>
-                    <td className={clsx(td, 'text-left sticky left-0 z-[5] bg-white group-hover:bg-slate-50')}>
-                      <div className="flex items-center gap-3 min-w-[230px]"><ProductImg src={r.image} /><div className="min-w-0"><div className="font-medium leading-tight truncate max-w-[200px] group-hover:text-brand-700" title={r.name}>{r.name}</div><div className="text-xs text-slate-400 font-mono">{r.sku}</div></div></div>
+              {rows.map((x) => { const r = x.r, md = x.md, N = md.nb, isOpen = open === r.sku;
+                return [
+                  <tr key={r.sku} className={clsx('group cursor-pointer', isOpen ? 'bg-brand-50/60' : 'hover:bg-slate-50/70')} onClick={() => setOpen(isOpen ? null : r.sku)}
+                    tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen(isOpen ? null : r.sku); } }} aria-expanded={isOpen}>
+                    <td className={clsx(td, 'text-left sticky left-0 z-[5]', isOpen ? 'bg-brand-50' : 'bg-white group-hover:bg-slate-50')}>
+                      <div className="flex items-center gap-3 min-w-[230px]"><ProductImg src={r.image} /><div className="min-w-0"><div className="font-medium leading-tight truncate max-w-[220px]" title={r.name}>{r.name}</div><div className="text-xs text-slate-400 font-mono">{r.sku}</div></div></div>
                     </td>
-                    <td className={clsx(td, 'border-l border-l-slate-200')}><Two a={<Editable value={r.cost} suffix=" ₽" label={`себестоимость ${r.name}`} onSave={async (v) => { await api.setCost(r.sku, { from: todayMsk(), cost: v }); reload(); }} />} b={r.costSource === 'ozon' ? <span title="ручной себестоимости нет — взята из Ozon (net_price)">из Ozon</span> : r.costSource == null ? <span className="text-red-600">нет</span> : pc(r.cost / r.price, 0)} /></td>
-                    <td className={td}><Two a={<Editable value={r.price} suffix=" ₽" label={`цена ${r.name}`} onSave={async (v) => { await api.update(r.sku, { price: v }); reload(); }} />} b={r.limit && r.price < r.limit ? <span className="text-red-600">ниже огранич. Ozon</span> : 'цена продавца'} /></td>
-                    <td className={td}><Two a={rub(r.site)} b={r.site ? `−${pc(1 - r.site / r.price, 0)}` : '—'} /></td>
-                    {u ? <>
-                      <td className={clsx(td, 'border-l border-l-slate-200')}><Two a={rub(u.comm)} b={pc(u.commRate, 0)} /></td>
-                      <td className={td}><Two a={rub(u.logi)} b={pc(u.logi / r.price, 0)} /></td>
-                      <td className={td}><Two a={rub(u.acq, 1)} b={pc(u.acq / r.price, 1)} /></td>
-                      <td className={td}><Two a={rub(u.fees)} b={pc(u.fees / r.price, 1)} /></td>
-                      <td className={td}><Two a={rub(adm === 'fact' ? u.nbFact : u.nbPlan)} b={<span title={r.nb ? `по исходам заказов за 90 дн.: ${r.nb.delivered} доставлено из ${r.nb.delivered + r.nb.cancelled}${r.nb.source === 'shop' ? ' (мало заказов — выкуп магазина)' : ''}` : ''}>выкуп {pc(r.buyout, 0)}{topNb(r.nb)}</span>} /></td>
-                      <td className={td}><Two a={r.xd ? (r.xd.liters == null ? <span className="text-amber-700" title="Нет литража — укажите в карточке товара">нет литража</span> : rub(u.xdock, 1)) : '—'} b={r.xd?.liters != null ? `${fmt(r.xd.liters, 1)} л${r.xd.fboShare < 0.995 ? ` · FBO ${pc(r.xd.fboShare, 0)}` : ''}` : undefined} /></td>
-                      <td className={clsx(td, 'border-l border-l-slate-200')}><Two a={<Editable value={Math.round(r.adsPlan * 1000) / 10} suffix="%" label={`плановый ДРР ${r.name}`} onSave={async (v) => { await api.plan(r.sku, { adsPlan: v / 100 }); reload(); }} />} b={rub(u.adsPlan)} /></td>
-                      <td className={td}><Two a={pc(r.drr, 0)} b={rub(u.adsFact)} cls={r.drr > r.adsPlan ? 'text-red-700' : ''} /></td>
-                      <td className={clsx(td, 'border-l border-l-slate-200')}><Two a={rub(u.tax)} b={pc(u.tax / r.price, 1)} /></td>
-                      <td className={td}><Two a={rub(u.all)} b={pc(u.all / r.price, 0)} /></td>
-                      <td className={clsx(td, 'border-l border-l-slate-200')}><Two a={rub(u.payout)} b={pc(u.payout / r.price, 0)} /></td>
-                      <td className={td}><UnitProfit r={r} profit={profit} adm={adm} /></td>
-                      <td className={clsx(td, 'font-mono tabular-nums', margin != null && margin * 100 < r.target ? 'text-red-700' : '')}><Two a={pc(margin)} b={`цель ${r.target}%`} /></td>
-                      <td className={clsx(td, 'font-mono', neg(u.roi))}>{pc(u.roi, 0)}</td>
-                      <td className={td}><Two a={rub(u.minPrice)} b={u.minPrice > r.price ? <span className="text-red-600">выше текущей</span> : `цель ${r.target}%`} cls={u.minPrice > r.price ? 'text-red-700 font-semibold' : ''} /></td>
-                      <td className={td}><Two a={u.maxDrr == null ? '—' : pc(u.maxDrr, 0)} b={u.maxDrr == null ? 'цель недостижима' : u.maxDrr < r.drr ? <span className="text-red-600">факт выше</span> : `запас ${pc(u.maxDrr - r.drr, 0)}`} /></td>
-                    </> : <td colSpan={14} className={clsx(td, 'text-left text-slate-400 border-l border-l-slate-200')}>Нет цены в Ozon</td>}
-                    <td className={clsx(td, 'font-mono border-l border-l-slate-200')}>{pc(r.buyout, 0)}</td><td className={clsx(td, 'font-mono')}>{fmt(r.perDay, r.perDay < 10 ? 1 : 0)}</td><td className={clsx(td, 'font-mono', neg(r.dayProfit))}>{rub(r.dayProfit)}</td>
-                  </tr>
-                ); })}
-              {rows.length > 0 && <tr className="font-semibold bg-slate-50">
-                <td className={clsx(td, 'text-left sticky left-0 bg-slate-50')}>Магазин <span className="font-normal text-xs text-slate-500">средневзв. по штукам</span></td>
-                <td className={clsx(td, 'font-mono border-l')}>{rub(avg((r) => r.cost))}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.price))}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.site ?? r.price))}</td>
-                <td className={clsx(td, 'font-mono border-l')}>{rub(avg((r) => r.unit?.comm))}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.unit?.logi))}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.unit?.acq), 1)}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.unit?.fees))}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => (adm === 'fact' ? r.unit?.nbFact : r.unit?.nbPlan)))}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.unit?.xdock), 1)}</td>
-                <td className={clsx(td, 'border-l')}><Two a={pc(avg((r) => r.adsPlan), 0)} b={rub(avg((r) => r.unit?.adsPlan))} /></td><td className={td}><Two a={pc(avg((r) => r.drr), 0)} b={rub(avg((r) => r.unit?.adsFact))} /></td>
-                <td className={clsx(td, 'font-mono border-l')}>{rub(avg((r) => r.unit?.tax))}</td><td className={clsx(td, 'font-mono')}>{rub(avg((r) => r.unit?.all))}</td>
-                <td className={clsx(td, 'font-mono border-l')}>{rub(avg((r) => r.unit?.payout))}</td><td className={clsx(td, 'font-mono', neg(avg((r) => (adm === 'fact' ? r.unit?.profitFact : r.unit?.profitPlan))))}>{rub(avg((r) => (adm === 'fact' ? r.unit?.profitFact : r.unit?.profitPlan)))}</td><td className={td} /><td className={td} /><td className={td} /><td className={td} />
-                <td className={clsx(td, 'border-l')} /><td className={clsx(td, 'font-mono')}>{fmt(rows.reduce((a, r) => a + r.perDay, 0))}</td><td className={clsx(td, 'font-mono')}>{rub(rows.reduce((a, r) => a + (r.dayProfit ?? 0), 0))}</td>
-              </tr>}
+                    <td className={td}><Two a={<Editable value={r.price} suffix=" ₽" label={`цена ${r.name}`} onSave={async (v) => { await api.update(r.sku, { price: v }); reload(); }} />} b={r.limit && r.price < r.limit ? <span className="text-red-600">ниже огранич.</span> : undefined} /></td>
+                    <td className={td}><Two a={rub(x.ozon)} b={pc(x.ozon / r.price, 0)} /></td>
+                    <td className={td}><Two a={rub(x.u.ads)} b={pc(x.drr, 1)} /></td>
+                    <td className={td}><Two a={r.noCost ? <span className="text-amber-700">нет себест.</span> : rub(x.u.tax + x.u.cost)} b={r.noCost ? undefined : `себест. ${rub(x.u.cost)}`} /></td>
+                    <td className={td}><Two a={x.profit != null ? rub(x.profit) : '—'} cls={clsx('font-semibold', neg(x.profit))} /></td>
+                    <td className={td}><Two a={pc(x.margin)} b={`цель ${r.target}%`} cls={x.margin != null && x.margin * 100 < r.target ? 'text-red-700' : ''} /></td>
+                    <td className={clsx(td, 'text-left')}><Badge cls={SRC_CLS[md.src as Src]}>{SRC_TXT[md.src as Src]}</Badge><div className="text-[11px] text-slate-500">{srcHint(md)}</div></td>
+                    <td className="w-2.5 p-0 bg-white border-b-0" />
+                    <td className={clsx(td, ftd)}><Two a={N ? pc(N.b, 0) : '—'} b={N ? `${fmt(N.cancelled)} отмен` : 'нет заказов'} cls={N && N.b < 0.7 ? 'text-red-700 font-semibold' : ''} /></td>
+                    <td className={clsx(td, ftd)}><Two a={x.nb ? rub(x.nb.sold) : '—'} b={topReason(N)} /></td>
+                    <td className={clsx(td, ftd)}><Two a={x.out != null ? rub(x.out, x.out < 10 ? 1 : 0) : '—'} /></td>
+                    <td className={clsx(td, ftd)} title={x.profit != null ? `Модель ${rub(x.profit)} − невыкупы ${rub(x.nb?.sold ?? 0)} − вне модели ${rub(x.out ?? 0)}` : ''}><Two a={x.profitFact != null ? rub(x.profitFact) : '—'} cls={clsx('font-semibold', neg(x.profitFact))} /></td>
+                    <td className={clsx(td, ftd)}><Two a={x.lossMonth ? rub(x.lossMonth) : '—'} /></td>
+                  </tr>,
+                  isOpen && <tr key={r.sku + ':d'}><td colSpan={14} className="border-b-2 border-slate-200 bg-slate-50/40 px-4 py-4"><Detail x={x} api={api} reload={reload} onOpen={onOpen} tax={data.tax} mc={data.margin} /></td></tr>,
+                ];
+              })}
             </tbody>
           </table>
+          {noPrice.length > 0 && <p className="text-xs text-slate-500 px-3 py-2 border-t border-slate-100">Без цены в Ozon: {noPrice.length} товар(ов) — не показаны.</p>}
         </div>
       )}
-      <p className="text-xs text-slate-500 leading-5 max-w-5xl">
-        <b>Цена продажи</b> — ваша цена после акций продавца, от неё считаются комиссия и ДРР. <b>На сайте</b> — сколько в среднем заплатил покупатель (из начислений), разница — скидка Ozon. <b>Налог</b> — с оплаты покупателя: баллы за скидки в базу не входят. Затраты Ozon на 1 шт — по начислениям за окно; с 01.12 комиссия считается вместе с компенсацией скидки Ozon. <b>Мин. цена</b> и <b>Макс. ДРР</b> — для целевой маржи с <b>плановой</b> рекламой. <b>Кросс-докинг</b> — оценка на 1 шт: литраж × средний тариф за 1 л (по кластерам, куда отгружался товар, и зонам приёма из настроек) + приём и доставка грузоместа ÷ штук в нём; для FBS не считается. <b>Подписки, штрафы, размещение и прочие расходы магазина</b> в юнит-экономику не входят — они в Сводке магазина. <b>Факт ДРР</b> — ставка рекламы товара за окно, как в карточке и «Заказах»: расход на клики ÷ выручка всех заказов товара + оплата за заказ. <b>Реклама на 1 шт</b> — цена × ДРР. <b>Невыкупы</b> — на проданную штуку: реклама за невыкупленные заказы + их логистика туда-обратно; выкуп — по исходам заказов товара за 90 дней (доставлено ÷ доставлено и отменено). <b>Прибыль на 1 шт</b> — одна штука по текущей цене: цена − расходы Ozon − реклама − подписки − налог − себестоимость. Без деления на органические и рекламные продажи; посчитать другую цену, ДРР или маржу — в калькуляторе карточки товара. </p>
+      <p className="text-xs text-slate-500 leading-5 max-w-6xl">
+        <b>Модель</b> — экономика одной проданной штуки при нормальной работе: цена − Ozon (комиссия, логистика до покупателя, эквайринг, кросс-докинг по нормативу) − реклама (цена × ДРР) − налог − себестоимость.
+        Затраты Ozon — <b>по факту</b> товара, если продано ≥ 30 шт за 28 дней (иначе ≥ 30 шт за 90 дней), иначе <b>по тарифам Ozon</b> для его схемы. Невыкупы и разовые расходы в модель не входят.
+        <b> Факт за 90 дней:</b> невыкупы — реклама за невыкупленные заказы и логистика туда-обратно по отказам после отгрузки, на 1 проданную; вне модели — возвраты после покупки, временное размещение, утилизация, упаковка. Штрафы, хранение, подписки, кросс-докинг фактом — в Сводке.
+      </p>
+    </div>
+  );
+}
+
+function Detail({ x, api, reload, onOpen, tax, mc }: { x: Row; api: AnalyticsApi; reload: () => void; onOpen: (sku: string) => void; tax: TaxPeriod; mc: MarginCfg }) {
+  const r = x.r, md = x.md, u = x.u, T = md.tariff, F = md.fact90, N = md.nb;
+  const tl = 'text-left'; const cell = 'py-1 px-1.5 border-b border-slate-100';
+  const srcB = <Badge cls={SRC_CLS[md.src as Src]}>{SRC_TXT[md.src as Src]}</Badge>;
+  const plain = (t: string) => <Badge cls="bg-slate-100 text-slate-600">{t}</Badge>;
+  const line = (l: React.ReactNode, v: React.ReactNode, src: React.ReactNode, tv?: React.ReactNode, fv?: React.ReactNode, cls = '') => (
+    <tr className={cls}><td className={clsx(cell, tl, 'pl-0')}>{l}</td><td className={clsx(cell, 'text-right font-mono bg-brand-50/70')}>{v}</td><td className={clsx(cell, tl)}>{src}</td><td className={clsx(cell, 'text-right font-mono text-slate-600')}>{tv}</td><td className={clsx(cell, 'text-right font-mono text-slate-600')}>{fv}</td></tr>);
+  const mp = r.noCost ? null : minPrice(md.mu, r.adsPlan, r.target, tax, mc), be = r.noCost ? null : minPrice(md.mu, r.adsPlan, 0, tax, mc), mx = r.noCost ? null : maxAds(md.mu, r.price, r.target, tax, mc);
+  const logiWarn = F && md.src.startsWith('t') && u.logi > 0 && Math.abs(F.logi - u.logi) / u.logi > 0.2;
+  const nbMax = N ? Math.max(1, ...NBG.map(([k]) => N.groups[k] ?? 0)) : 1;
+  const cl = (N?.clusters ?? []).filter((c: any) => c.d + c.c >= 3).slice(0, 6);
+  const n = N ? N.delivered + N.cancelled : 0;
+  const h3 = 'text-sm font-semibold mb-2';
+  return (
+    <div className="grid xl:grid-cols-[1.3fr_1fr_0.75fr] gap-6 items-start text-[13px] cursor-default" onClick={(e) => e.stopPropagation()}>
+      <div>
+        <h3 className={h3}>Модель на 1 проданную шт</h3>
+        <table className="w-full">
+          <thead><tr className="text-[11px] text-slate-500"><th className={clsx(tl, 'font-medium pb-1')}>Статья</th><th className="text-right font-medium pb-1 px-1.5">Модель</th><th className={clsx(tl, 'font-medium pb-1 px-1.5')}>Источник</th><th className="text-right font-medium pb-1 px-1.5">Тариф</th><th className="text-right font-medium pb-1 px-1.5">Факт 90 дн.{F ? `, ${fmt(F.qty)} шт` : ''}</th></tr></thead>
+          <tbody>
+            {line('Цена продажи', rub(r.price), plain('цена'), '', F ? rub(F.avgPrice) : '')}
+            {line('Комиссия', <>{minus(u.comm)} <span className="text-[11px] text-slate-500">{pc(md.mu.commRate, 1)}</span></>, srcB, T ? pc(T.commRate, 1) : '', F ? pc(F.commRate, 1) : '')}
+            {line('Логистика до покупателя', minus(u.logi), srcB, T ? rub(T.logi) : '', F ? rub(F.logi) : '')}
+            {line('Эквайринг', minus(u.acq), srcB, T ? rub(T.acqRate * r.price) : '', F ? rub(F.acqRate * r.price) : '')}
+            {line('Кросс-докинг', minus(u.xdock), plain('норматив'))}
+            {line('К выплате от Ozon', rub(u.payout), '', '', '', 'font-semibold')}
+            {line(<>Реклама <span className="text-[11px] text-slate-500">ДРР {pc(x.drr, 1)}</span></>, minus(u.ads), <span className="inline-flex items-center gap-1.5">план <Editable value={Math.round(r.adsPlan * 1000) / 10} suffix="%" label={`плановый ДРР ${r.name}`} onSave={async (v) => { await api.plan(r.sku, { adsPlan: v / 100 }); reload(); }} /></span>)}
+            {line('Налог', minus(u.tax), plain(`${tax.mode.startsWith('usn') ? 'УСН' : 'ОСНО'} ${tax.rate}%`))}
+            {line('Себестоимость', r.noCost ? <span className="text-amber-700">не задана</span> : minus(u.cost), <Editable value={r.cost} suffix=" ₽" label={`себестоимость ${r.name}`} onSave={async (v) => { await api.setCost(r.sku, { from: todayMsk(), cost: v }); reload(); }} />)}
+            {line(<b>Прибыль на 1 шт</b>, <b className={neg(x.profit)}>{x.profit != null ? rub(x.profit) : '—'}</b>, <span className="text-slate-600">маржа {pc(x.margin)}</span>, '', '', 'border-t-2 border-slate-200')}
+          </tbody>
+        </table>
+        <div className="grid grid-cols-3 gap-3 mt-3">
+          {[[`Мин. цена для ${r.target}%`, rub(mp), mp != null && mp > r.price ? 'выше текущей' : 'при плановом ДРР'], ['Безубыточность', rub(be), 'прибыль 0'], [`Макс. ДРР для ${r.target}%`, mx == null ? 'недостижимо' : pc(mx, 1), mx != null ? (mx < x.drr ? 'факт выше' : `запас ${pc(mx - x.drr, 1)}`) : '']].map(([l, v, h]) => (
+            <div key={l} className="bg-white border border-slate-200 rounded-lg px-3 py-2"><div className="text-[11px] text-slate-500">{l}</div><div className="font-mono font-semibold">{v}</div><div className="text-[11px] text-slate-500">{h}</div></div>))}
+        </div>
+        <p className="text-xs text-slate-500 mt-2">Заказов в день {fmt(r.perDay, r.perDay < 10 ? 1 : 0)}. {md.src.startsWith('t') ? `Продаж мало (${srcHint(md)}) — затраты Ozon по тарифу ${md.s >= 0.5 ? 'FBO' : 'FBS'}.` : `Затраты Ozon по факту: ${srcHint(md)}.`}</p>
+        {logiWarn && <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mt-2">Логистика по факту {rub(F.logi)}, в модели по тарифу {rub(u.logi)}. Когда продаж станет ≥ 30 шт, модель перейдёт на факт.</p>}
+      </div>
+
+      <div>
+        <h3 className={h3}>Невыкупы <span className="font-normal text-xs text-slate-500">факт за 90 дней</span></h3>
+        {!N ? <p className="text-slate-500">Заказов за 90 дней нет.</p> : <>
+          <table className="w-full">
+            <tbody>
+              <tr className="font-semibold"><td className={clsx(cell, tl, 'pl-0')}>Выкуп{N.source === 'shop' && <span className="block text-[11px] font-normal text-slate-500">мало заказов — выкуп магазина</span>}</td><td className={clsx(cell, 'text-right font-mono')}>{pc(N.b, 0)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500 font-mono')}>{fmt(N.delivered)} из {fmt(n)}</td></tr>
+              {N.fbo.d + N.fbo.c > 0 && <tr><td className={clsx(cell, tl, 'pl-0')}>FBO</td><td className={clsx(cell, 'text-right font-mono')}>{pc(N.fbo.d / (N.fbo.d + N.fbo.c), 0)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500 font-mono')}>{N.fbo.d} из {N.fbo.d + N.fbo.c}</td></tr>}
+              {N.fbs.d + N.fbs.c > 0 && <tr><td className={clsx(cell, tl, 'pl-0')}>FBS</td><td className={clsx(cell, 'text-right font-mono')}>{pc(N.fbs.d / (N.fbs.d + N.fbs.c), 0)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500 font-mono')}>{N.fbs.d} из {N.fbs.d + N.fbs.c}</td></tr>}
+              <tr><td className={clsx(cell, tl, 'pl-0')}>Реклама за невыкупленные заказы</td><td className={clsx(cell, 'text-right font-mono')}>{rub(x.nb!.adsSold)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500')}>на 1 проданную</td></tr>
+              <tr><td className={clsx(cell, tl, 'pl-0')}>Логистика туда и обратно<span className="block text-[11px] text-slate-500">{N.afterShip} отказов после отгрузки, {N.logiSrc}</span></td><td className={clsx(cell, 'text-right font-mono')}>{rub(x.nb!.logiSold)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500')}>на 1 проданную</td></tr>
+              <tr className="font-semibold"><td className={clsx(cell, tl, 'pl-0')}>Невыкупы на 1 проданную</td><td className={clsx(cell, 'text-right font-mono')}>{rub(x.nb!.sold)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500 font-mono')}>≈ {rub(x.nb!.month)} в мес.</td></tr>
+            </tbody>
+          </table>
+          <div className="text-xs font-semibold mt-4 mb-1.5">Причины отмен <span className="font-normal text-slate-500">{fmt(N.cancelled)} шт</span></div>
+          <div className="grid grid-cols-[minmax(120px,1.2fr)_2fr_auto] gap-x-2.5 gap-y-1.5 items-center text-xs">
+            {NBG.map(([k, l, h, c]) => { const v = N.groups[k] ?? 0; return [
+              <span key={k + 'l'} title={h}>{l}</span>,
+              <span key={k + 'b'} className="relative h-3" title={`${l}: ${v} шт за 90 дн., ${pc(n ? v / n : 0, 0)} всех заказов`}><i className="absolute inset-y-0 left-0 rounded-r min-w-[2px]" style={{ width: `${v / nbMax * 100}%`, background: c }} /></span>,
+              <span key={k + 'v'} className="font-mono text-right whitespace-nowrap">{v} шт <span className="text-slate-500">{pc(n ? v / n : 0, 0)}</span></span>]; })}
+          </div>
+          {cl.length > 0 && <>
+            <div className="text-xs font-semibold mt-4 mb-1.5">Выкуп FBO по кластерам</div>
+            <div className="grid grid-cols-[minmax(120px,1.2fr)_2fr_auto] gap-x-2.5 gap-y-1.5 items-center text-xs">
+              {cl.map((c: any) => { const b = c.d / (c.d + c.c), low = b < N.b - 0.05; return [
+                <span key={c.name + 'l'}>{c.name}</span>,
+                <span key={c.name + 'b'} className="relative h-3" title={`${c.name}: выкуп ${pc(b, 0)}, ${c.d} из ${c.d + c.c} заказов FBO${low ? ' — ниже среднего' : ''}`}>
+                  <i className="absolute inset-y-0 left-0 rounded-r min-w-[2px]" style={{ width: `${b * 100}%`, background: low ? '#b91c1c' : '#0D6B66' }} />
+                  <i className="absolute -inset-y-0.5 w-0.5 bg-slate-700 rounded" style={{ left: `calc(${N.b * 100}% - 1px)` }} /></span>,
+                <span key={c.name + 'v'} className={clsx('font-mono text-right whitespace-nowrap', low && 'text-red-700 font-semibold')}>{pc(b, 0)} <span className="text-slate-500 font-normal">{c.d}/{c.d + c.c}</span></span>]; })}
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1.5">Черта — средний выкуп товара {pc(N.b, 0)}; красным — ниже среднего больше чем на 5 п.п.</p>
+          </>}
+        </>}
+      </div>
+
+      <div>
+        <h3 className={h3}>Вне модели <span className="font-normal text-xs text-slate-500">факт за 90 дней</span></h3>
+        {!r.out ? <p className="text-slate-500">Продаж за 90 дней нет.</p> : <>
+          <table className="w-full"><tbody>
+            <tr><td className={clsx(cell, tl, 'pl-0')}>Возвраты после покупки<span className="block text-[11px] text-slate-500">выручка минус возвращённая комиссия</span></td><td className={clsx(cell, 'text-right font-mono')}>{rub(r.out.returns, r.out.returns < 10 ? 1 : 0)}</td></tr>
+            {r.out.items.map((i: any) => <tr key={i.key}><td className={clsx(cell, tl, 'pl-0')}>{i.label}</td><td className={clsx(cell, 'text-right font-mono')}>{rub(i.amount, i.amount < 10 ? 1 : 0)}</td></tr>)}
+            <tr className="font-semibold"><td className={clsx(cell, tl, 'pl-0')}>Итого на 1 проданную</td><td className={clsx(cell, 'text-right font-mono')}>{rub(x.out, (x.out ?? 0) < 10 ? 1 : 0)}</td></tr>
+          </tbody></table>
+          <p className="text-[11px] text-slate-500 mt-1.5">За 90 дней, {fmt(r.out.qty)} проданных шт. В прибыль модели не входит.</p>
+        </>}
+        <div className="mt-4 bg-white border border-slate-200 rounded-lg px-3 py-2">
+          <div className="text-[11px] text-slate-500">Прибыль на 1 шт с невыкупами и вне модели</div>
+          <div className={clsx('font-mono font-semibold text-base', neg(x.profitFact))}>{x.profitFact != null ? rub(x.profitFact) : '—'}</div>
+          <div className="text-[11px] text-slate-500">модель {x.profit != null ? rub(x.profit) : '—'}{x.nb ? ` − невыкупы ${rub(x.nb.sold)}` : ''}{x.out != null ? ` − вне модели ${rub(x.out)}` : ''}</div>
+        </div>
+        <button className="mt-3 text-sm text-brand-700 hover:underline" onClick={() => onOpen(r.sku)}>Открыть карточку товара →</button>
+      </div>
     </div>
   );
 }
