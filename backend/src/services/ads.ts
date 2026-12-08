@@ -193,15 +193,18 @@ export async function ensureData(from: string, to: string, force = false): Promi
   while (running) await running.catch(() => {});
   const dates = dateRange(from, to);
   running = (async () => {
+    // реклама — сразу после воронки (до долгих начислений): иначе корзины и заказы дня уже свежие, а рекламные — старые, и всё уходит в органику
     if (ozonConfigured()) {
       const s = await staleDays('seller', dates, force);
       if (s.length) await syncSeller(s);
-      const f = await staleDays('finance', dates, force);
-      if (f.length) await syncFinance(f);
     }
     if (perfConfigured()) {
       const p = await staleDays('perf', dates, force);
       if (p.length) await syncPerf(p);
+    }
+    if (ozonConfigured()) {
+      const f = await staleDays('finance', dates, force);
+      if (f.length) await syncFinance(f);
     }
   })();
   try { await running; } finally { running = null; }
@@ -908,6 +911,9 @@ export function startAdsSync(afterSnapshot?: () => Promise<void>) {
     await snapshotIntraday();
     await snapshotSellerIntraday().catch((e) => console.warn('[ads intraday sku]', (e as Error).message));
     await afterSnapshot?.();
+    // вчера и сегодня — воронка и реклама по дням каждые 30 минут: без этого реклама за сегодня появлялась
+    // только после открытия страницы, и корзины/заказы дня целиком считались органикой
+    kick('ads-data', () => ensureData(lastFullDay(), todayMsk()));
   }).catch((e) => console.warn('[ads intraday]', e));
   const toNext = 30 * 60_000 - (Date.now() % (30 * 60_000));
   setTimeout(() => { snap(); setInterval(snap, 30 * 60_000); }, toNext);

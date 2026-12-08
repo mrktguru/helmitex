@@ -58,5 +58,7 @@ Promise.all([loadCreds(), loadFunnelState()]).then(() => {
     // Вместо analytics.start(): загрузка и модуля, и воронки — только когда Ozon подключён
     setTimeout(syncAll, 30_000);
     setInterval(syncAll, 3 * 3600_000);
+    // вчера и сегодня — воронка и реклама каждые 30 минут, чтобы корзины и заказы дня не считались органикой до прихода рекламы
+    setInterval(() => { if (sellerConfigured()) { const t = todayMsk(); ensureFunnel(addDays(t, -1), t).catch((e) => console.warn('[funnel]', e.message)); } }, 30 * 60_000);
   });
 }).catch((e) => { console.error('[analytics] не загрузить настройки', e); process.exit(1); });
