@@ -46,6 +46,8 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           <Route path="/projects" element={<Projects />} />
           <Route path="/projects/:id" element={<ProjectDetail />} />
           <Route path="/projects/:id/editor" element={<Editor />} />
+          {/* Аналитика — без бокового меню портала, своя шапка */}
+          <Route path="/stock/analytics" element={<Analytics />} />
           <Route path="/stock" element={<StockLayout />}>
             <Route index element={<StockHome />} />
             <Route path="warehouse" element={<StockWarehouse />} />
@@ -71,7 +73,6 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             <Route path="fbo/:id" element={<StockFbo />} />
             <Route path="ads" element={<AdsAnalytics />} />
             <Route path="ads-carts" element={<DeferredCarts />} />
-            <Route path="analytics" element={<Analytics />} />
             <Route path="catalog" element={<StockCatalog />} />
             <Route path="catalog/:id" element={<StockItemCard />} />
             {/* Старые адреса */}

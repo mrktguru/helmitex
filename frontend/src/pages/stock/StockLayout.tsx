@@ -32,13 +32,17 @@ const NAV: NavItem[] = [
   { to: '/stock/catalog', label: 'Справочники', icon: '☰', match: ['/stock/catalog'] },
 ];
 
+// Последняя открытая страница портала — на неё ведёт «← Учёт производства» из шапки аналитики
+export const LAST_PORTAL_PATH = 'portal.lastPath';
+
 // '/stock/mix' совпадает с /stock/mix/…, /stock/mixes; '/stock/quant' — с /stock/quants, /stock/quant/…
 function isActive(path: string, match: string[]) {
   return match.some((m) => path === m || path.startsWith(m + '/') || path.startsWith(m + 's') || path.startsWith(m + 'es'));
 }
 
 export default function StockLayout() {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  useEffect(() => { sessionStorage.setItem(LAST_PORTAL_PATH, pathname + search); }, [pathname, search]);
   const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
   const clearAuth = useAuthStore((s) => s.clearAuth);
