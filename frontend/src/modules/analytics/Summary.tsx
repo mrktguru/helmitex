@@ -1,4 +1,4 @@
-import { Fragment, ReactNode, useEffect, useId, useState } from 'react';
+import { Fragment, ReactNode, useEffect, useId, useRef, useState } from 'react';
 import clsx from 'clsx';
 import type { AnalyticsApi, Basis, Scheme } from './api';
 import { HeatTable, SHOP_METRICS, derive } from './heat';
@@ -68,48 +68,48 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
       <Panel>
         {/* схема, база и период — внутри итога; один период управляет итогом, графиком и таблицей */}
         <div className="flex flex-wrap items-center gap-2 pb-3 mb-4 border-b border-slate-100">
-          <h2 className="font-semibold text-[17px] mr-2">Итог за период</h2>
+          <h2 className="font-semibold text-[17px] mr-2 w-full sm:w-auto">Итог за период</h2>
           <Seg value={scheme} options={[['all', 'FBO + FBS'], ['FBO', 'FBO'], ['FBS', 'FBS']]} onChange={onScheme} label="Схема" />
           <span title="По заказам — сразу: заказы × выкуп. По начислениям — факт Ozon по дате начисления, приходит с задержкой."><Seg value={basis} options={[['orders', 'По заказам'], ['accr', 'По начислениям']]} onChange={onBasis} label="База" /></span>
           {basis === 'orders' && <span className="inline-flex items-center gap-1.5 text-xs text-slate-500" title="Клики за день = выручка заказов дня × ставка товара за окно (расход на рекламу товара ÷ выручка всех его заказов). Общее с «Заказами» и Карточкой">окно рекламы
             <Seg value={String(win)} options={[['7', '7 дн.'], ['14', '14 дн.'], ['30', '30 дн.']]} onChange={(v) => setWin(Number(v))} label="Окно ставки рекламы" /></span>}
-          <span className="w-px h-6 bg-slate-200 mx-1" aria-hidden="true" />
+          <span className="hidden sm:block w-px h-6 bg-slate-200 mx-1" aria-hidden="true" />
           <PeriodPicker from={from} to={to} onChange={onPeriod} />
-          {data.month.prevFrom && <span className="ml-auto text-xs text-slate-500">к прошлому периоду: {dm(data.month.prevFrom)} — {dm(data.month.prevTo)}{M.days !== P.days ? ' · по среднему в день' : ''}</span>}
+          {data.month.prevFrom && <span className="sm:ml-auto text-xs text-slate-500">к прошлому периоду: {dm(data.month.prevFrom)} — {dm(data.month.prevTo)}{M.days !== P.days ? ' · по среднему в день' : ''}</span>}
         </div>
         <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
           {tiles.map(([l, k, v, up, h], i) => { const x = d(k, up); return (
             <div key={k} className={clsx('rounded-lg border p-3', i === 5 ? 'border-brand-300 bg-brand-50/40' : 'border-slate-200')}>
               <div className="text-xs text-slate-500">{l}</div>
-              <div className={clsx('font-mono tabular-nums text-xl font-semibold mt-1', i === 5 && M.net < 0 && 'text-red-700')}>{v}</div>
-              <div className="flex justify-between gap-2 mt-0.5 text-[11.5px]"><span className="text-slate-500">{h}</span><span className={clsx('font-mono', !x || x.good == null ? 'text-slate-400' : x.good ? 'text-green-700' : 'text-orange-700')}>{x?.t ?? ''}</span></div>
+              <div className={clsx('font-mono tabular-nums text-lg sm:text-xl font-semibold mt-1 whitespace-nowrap', i === 5 && M.net < 0 && 'text-red-700')}>{v}</div>
+              <div className="flex flex-wrap sm:flex-nowrap justify-between gap-x-2 mt-0.5 text-[11.5px]"><span className="text-slate-500">{h}</span><span className={clsx('font-mono', !x || x.good == null ? 'text-slate-400' : x.good ? 'text-green-700' : 'text-orange-700')}>{x?.t ?? ''}</span></div>
             </div>); })}
         </div>
         <div className="grid lg:grid-cols-[1fr_300px] gap-6 mt-5">
           <div>
-            <div className="flex items-baseline justify-between gap-3 mb-2"><h3 className="text-sm font-semibold">Куда уходят деньги</h3>
-              <span className="flex items-center gap-3 text-xs text-slate-500">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 mb-2"><h3 className="text-sm font-semibold">Куда уходят деньги</h3>
+              <span className="flex flex-wrap items-center gap-x-3 text-xs text-slate-500">
                 <button type="button" className="hover:text-slate-900 underline decoration-dotted" onClick={() => setOpen(open.size ? new Set() : new Set(allKeys))}>{open.size ? 'Свернуть все' : 'Раскрыть все'}</button>
                 <span>% от выручки за вычетом возвратов</span></span></div>
             <div className="rounded-lg border border-slate-200 overflow-hidden">{ozRows.map((r) => {
               const lines = r.lines ?? []; const can = lines.length > 0; const isOpen = can && open.has(r.key);
               return (
                 <Fragment key={r.key}>
-                  <div className={clsx('grid grid-cols-[minmax(0,1fr)_minmax(60px,160px)_118px_64px] items-center gap-3 px-3 text-sm border-t border-slate-100 first:border-t-0',
+                  <div className={clsx('grid grid-cols-[minmax(0,1fr)_auto_50px] sm:grid-cols-[minmax(0,1fr)_minmax(60px,160px)_118px_64px] items-center gap-2 sm:gap-3 px-2.5 sm:px-3 text-sm border-t border-slate-100 first:border-t-0',
                     r.kind === 'sub' && 'bg-slate-50 font-semibold py-2', r.kind === 'total' && 'bg-brand-50/60 font-semibold py-2.5', r.kind === 'group' && 'py-1.5')}>
                     {can ? <button type="button" onClick={() => toggle(r.key)} aria-expanded={isOpen} className="text-left flex items-center gap-1.5 hover:text-brand-700 min-w-0">
-                      <span className={clsx('inline-block w-3 shrink-0 text-slate-400 transition-transform', isOpen && 'rotate-90')}>▸</span><span className="truncate" title={r.label}>{r.label}</span></button>
-                      : <span className={clsx('min-w-0 truncate', r.kind === 'group' && 'pl-[18px]')} title={r.label}>{r.label}</span>}
-                    <div className="h-2.5 bg-slate-100 rounded"><div className={clsx('h-2.5 rounded', r.kind === 'total' ? (r.amount < 0 ? 'bg-red-500' : 'bg-brand-600') : r.kind === 'sub' ? 'bg-slate-300' : r.amount < 0 ? 'bg-red-200' : 'bg-slate-300')} style={{ width: `${Math.min(100, Math.abs(r.amount) / base * 100)}%` }} /></div>
-                    <span className={clsx('font-mono tabular-nums text-right', r.amount < 0 && 'text-red-700')}>{rub(r.amount)}</span>
-                    <span className="font-mono tabular-nums text-right text-slate-400">{pc(r.amount / base)}</span>
+                      <span className={clsx('inline-block w-3 shrink-0 text-slate-400 transition-transform', isOpen && 'rotate-90')}>▸</span><span className="min-w-0 sm:truncate" title={r.label}>{r.label}</span></button>
+                      : <span className={clsx('min-w-0 sm:truncate', r.kind === 'group' && 'pl-[18px]')} title={r.label}>{r.label}</span>}
+                    <div className="hidden sm:block h-2.5 bg-slate-100 rounded"><div className={clsx('h-2.5 rounded', r.kind === 'total' ? (r.amount < 0 ? 'bg-red-500' : 'bg-brand-600') : r.kind === 'sub' ? 'bg-slate-300' : r.amount < 0 ? 'bg-red-200' : 'bg-slate-300')} style={{ width: `${Math.min(100, Math.abs(r.amount) / base * 100)}%` }} /></div>
+                    <span className={clsx('font-mono tabular-nums text-right whitespace-nowrap', r.amount < 0 && 'text-red-700')}>{rub(r.amount)}</span>
+                    <span className="font-mono tabular-nums text-right text-slate-400 text-[11.5px] sm:text-sm">{pc(r.amount / base)}</span>
                   </div>
                   {isOpen && lines.map((l) => (
-                    <div key={l.key} className="grid grid-cols-[minmax(0,1fr)_minmax(60px,160px)_118px_64px] items-center gap-3 px-3 py-1 text-[13px] text-slate-600">
-                      <div className="pl-[30px] min-w-0"><div className="truncate" title={l.label}>{l.label}</div>{l.note && <div className="text-[11px] text-slate-400 truncate">{l.note}</div>}</div>
-                      <div />
-                      <span className={clsx('font-mono tabular-nums text-right', l.amount < 0 && 'text-red-700/80')}>{rub(l.amount)}</span>
-                      <span className="font-mono tabular-nums text-right text-slate-400">{pc(l.amount / base)}</span>
+                    <div key={l.key} className="grid grid-cols-[minmax(0,1fr)_auto_50px] sm:grid-cols-[minmax(0,1fr)_minmax(60px,160px)_118px_64px] items-center gap-2 sm:gap-3 px-2.5 sm:px-3 py-1 text-[13px] text-slate-600">
+                      <div className="pl-[30px] min-w-0"><div className="sm:truncate" title={l.label}>{l.label}</div>{l.note && <div className="text-[11px] text-slate-400 sm:truncate">{l.note}</div>}</div>
+                      <div className="hidden sm:block" />
+                      <span className={clsx('font-mono tabular-nums text-right whitespace-nowrap', l.amount < 0 && 'text-red-700/80')}>{rub(l.amount)}</span>
+                      <span className="font-mono tabular-nums text-right text-slate-400 text-[11px] sm:text-[13px]">{pc(l.amount / base)}</span>
                     </div>))}
                 </Fragment>);
             })}</div>
@@ -143,7 +143,7 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
 
       <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-200">
-          <div className="flex items-center gap-3"><h2 className="font-semibold">Вся статистика магазина</h2><Seg value={gran} options={[['day', 'Дни'], ['week', 'Недели'], ['month', 'Месяцы']]} onChange={setGran} label="Детализация" /></div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2"><h2 className="font-semibold">Вся статистика магазина</h2><Seg value={gran} options={[['day', 'Дни'], ['week', 'Недели'], ['month', 'Месяцы']]} onChange={setGran} label="Детализация" /></div>
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500"><span className="flex items-center gap-1.5"><i className="w-3.5 h-3 rounded-sm" style={{ background: 'rgba(21,128,61,.18)' }} />лучше</span><span className="flex items-center gap-1.5"><i className="w-3.5 h-3 rounded-sm" style={{ background: 'rgba(234,88,12,.18)' }} />хуже</span><span>к предыдущему периоду · неполные — по среднему в день</span></div>
         </div>
         <HeatTable rows={rows} metrics={metrics} gran={gran} />
@@ -156,6 +156,14 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
 // «Маржа (?)»: при наведении или фокусе — расчёт построчно, от выручки до прибыли и базы маржи из настроек
 function MarginHint({ m, cfg, split }: { m: any; cfg?: { mode: 'roi' | 'price' | 'payout'; afterTax: boolean }; split?: { win: number; alloc: number; resid: number } | null }) {
   const id = useId();
+  // на телефоне наведения нет — открывается касанием, закрывается касанием вне подсказки
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const off = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    window.addEventListener('pointerdown', off); return () => window.removeEventListener('pointerdown', off);
+  }, [open]);
   const mode = cfg?.mode ?? 'roi', afterTax = cfg?.afterTax ?? true;
   const profit = afterTax ? m.net : m.pre;
   const base = mode === 'price' ? m.rev : mode === 'payout' ? m.payout : m.cost;
@@ -169,11 +177,12 @@ function MarginHint({ m, cfg, split }: { m: any; cfg?: { mode: 'roi' | 'price' |
     ['= Прибыль до налога', m.pre, 'sum'], ['Налог', -m.tax, 'line'], ['= Чистая прибыль', m.net, 'total'],
   ];
   return (
-    <span className="relative inline-flex group align-middle">
-      <button type="button" aria-describedby={id} aria-label="Как считается маржа"
+    <span ref={box} className="relative inline-flex group align-middle">
+      <button type="button" aria-describedby={id} aria-label="Как считается маржа" aria-expanded={open} onClick={() => setOpen((v) => !v)}
         className="w-4 h-4 rounded-full border border-slate-300 text-[10px] leading-none text-slate-500 hover:border-brand-500 hover:text-brand-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40">?</button>
       <span id={id} role="tooltip"
-        className="invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 transition-opacity duration-150 absolute right-0 top-[calc(100%+6px)] z-40 w-[380px] max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-lg shadow-lg p-3 text-left text-[12.5px] text-slate-700 font-sans normal-case">
+        className={clsx('transition-opacity duration-150 absolute right-0 top-[calc(100%+6px)] z-40 w-[380px] max-w-[calc(100vw-2rem)] max-sm:fixed max-sm:inset-x-3 max-sm:top-auto max-sm:bottom-3 max-sm:w-auto max-sm:max-w-none max-sm:max-h-[80vh] max-sm:overflow-auto max-sm:shadow-2xl bg-white border border-slate-200 rounded-lg shadow-lg p-3 text-left text-[12.5px] text-slate-700 font-sans normal-case',
+          open ? 'visible opacity-100' : 'invisible opacity-0 sm:group-hover:visible sm:group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100')}>
         <span className="block font-semibold text-slate-900 mb-1.5">Как считается маржа</span>
         {L.filter(([, v, k]) => k !== 'line' || Math.abs(v) >= 0.5).map(([l, v, k]) => (
           <span key={l} className={clsx('flex justify-between gap-3 py-[2px]', k !== 'line' && 'border-t border-slate-100 mt-0.5 pt-1 font-semibold', k === 'total' && 'text-slate-900')}>

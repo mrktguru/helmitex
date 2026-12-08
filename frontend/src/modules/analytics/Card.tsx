@@ -111,6 +111,8 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
   const perDay = d.plan.perDay;
   const orgShare = (() => { const o = series.reduce((a: number, r: any) => a + r.orders, 0); return o ? series.reduce((a: number, r: any) => a + r.org, 0) / o : null; })();
 
+  // первый столбец таблиц со сценариями — закреплён при прокрутке вбок на телефоне
+  const stick = 'sticky left-0 z-[1] bg-white max-sm:min-w-[128px] max-sm:max-w-[150px] max-sm:text-[13px] max-sm:leading-tight max-sm:shadow-[1px_0_0_#f1f5f9]';
   const inRow = (label: string, hint: string, key: keyof typeof f, extra?: React.ReactNode) => (
     <div className="py-2 border-t border-slate-100 first:border-t-0">
       <div className="flex items-center justify-between gap-3"><div className="min-w-0"><div className="text-sm">{label}</div><div className="text-[11px] text-slate-500">{hint}</div></div>
@@ -120,19 +122,19 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <button className={btnS} onClick={onBack}>← Артикулы</button>
+      <div className="flex items-center gap-2 sm:gap-3">
+        <button className={clsx(btnS, 'shrink-0')} onClick={onBack}>←<span className="hidden sm:inline"> Артикулы</span></button>
         <select value={sku} onChange={(e) => onSelect(e.target.value)}
-          className="border border-slate-300 rounded-lg h-9 px-2.5 text-sm bg-white" aria-label="Артикул">
+          className="border border-slate-300 rounded-lg h-9 px-2.5 text-sm bg-white min-w-0 flex-1 sm:flex-none sm:max-w-[560px]" aria-label="Артикул">
           {products.map((p: any) => <option key={p.sku} value={p.sku}>{p.name} · {p.sku}</option>)}
         </select>
       </div>
 
       {/* Шапка */}
-      <section className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center gap-5">
-        <ProductImg src={d.product.image} className="w-14 h-14" />
-        <div className="min-w-[220px]"><div className="font-semibold text-lg leading-tight">{d.product.name}</div><div className="text-xs text-slate-500 font-mono">SKU {d.product.sku} · арт. {d.product.offerId ?? '—'}</div></div>
-        <div className="flex-1 grid grid-cols-3 lg:grid-cols-6 gap-4">
+      <section className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center gap-x-5 gap-y-4">
+        <ProductImg src={d.product.image} className="w-12 h-12 sm:w-14 sm:h-14" />
+        <div className="min-w-0 flex-1 sm:flex-none sm:min-w-[220px]"><div className="font-semibold text-base sm:text-lg leading-tight">{d.product.name}</div><div className="text-xs text-slate-500 font-mono">SKU {d.product.sku} · арт. {d.product.offerId ?? '—'}</div></div>
+        <div className="basis-full sm:basis-auto flex-1 grid grid-cols-3 lg:grid-cols-6 gap-x-3 gap-y-4 sm:gap-4">
           {[
             ['Цена продажи', rub(sell), (m.site7 ?? m.site) ? `на сайте ${rub(m.site7 ?? m.site)} · −${pc(1 - (m.site7 ?? m.site) / sell, 0)} (7 дн.)` : 'на сайте —'],
             ['Прибыль на 1 шт', rub(fact?.profit), `реклама ${pc(d.plan.drr, 1)} · ставка ${d.ads.w} дн. · выкуп ${pc(bo, 0)}`, neg(fact?.profit)],
@@ -169,7 +171,7 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
 
         <Panel title="Сценарии цены" right={<span className="text-xs text-slate-500">экономика 1 шт и прогноз на день</span>}>
           <div className="overflow-x-auto"><table className="w-full text-sm">
-            <thead><tr><th />{scen.map(([l, p, h], i) => (
+            <thead><tr><th className={stick} />{scen.map(([l, p, h], i) => (
               <th key={l} className={clsx('text-right px-3 pb-2 align-bottom', i === 0 && 'bg-slate-50 rounded-t-lg')}><div className="font-semibold whitespace-nowrap">{l}</div><div className="text-[11px] text-slate-500 font-normal whitespace-nowrap max-w-[140px] truncate ml-auto" title={h}>{h}</div>
                 {l === 'Своя' ? <input className={clsx(numIn, 'mt-1')} value={own} onChange={(e) => setOwn(e.target.value)} aria-label="Своя цена" /> : <div className="font-mono text-base mt-1">{rub(p)}</div>}</th>))}</tr></thead>
             <tbody>
@@ -178,13 +180,13 @@ function CardBody({ d, api, sku, basis, gran, setGran, reload, onBack, onSelect,
                 ['Эквайринг', (u: any) => -u.acq], ['Хранение и сборы', (u: any) => -(u.fees + u.ret)], ['Кросс-докинг (оценка)', (u: any) => -u.xdock], ['К выплате от Ozon', (u: any) => u.payout, 1], [`Реклама (план ${pc(adsPlan, 0)} от цены)`, (u: any) => -u.ads], [`Невыкупы (выкуп ${pc(bo, 0)})`, (u: any) => -u.nb],
                 ['Налог', (u: any) => -u.tax], ['Себестоимость', (u: any) => -u.cost], ['Прибыль / шт · план', (u: any) => u.profit, 1],
               ] as [string, (u: any) => number | null, number?][]).map(([l, fn, b]) => (
-                <tr key={l} className={clsx('border-t border-slate-100', b && 'font-semibold')}><td className="py-1.5 pr-4 whitespace-nowrap">{l}</td>
+                <tr key={l} className={clsx('border-t border-slate-100', b && 'font-semibold')}><td className={clsx(stick, 'py-1.5 pr-4 sm:whitespace-nowrap')}>{l}</td>
                   {scen.map(([k, p], i) => { const u = p ? unitAt(um, p, adsPlan, t, mc) : null; const v = u ? fn(u) : null; return <td key={k} className={clsx('text-right px-3 font-mono tabular-nums', i === 0 && 'bg-slate-50', neg(v))}>{rub(v, v != null && Math.abs(v) < 20 ? 1 : 0)}</td>; })}</tr>))}
-              <tr className="border-t border-slate-100 font-semibold"><td className="py-1.5">{`Прибыль / шт · факт: ставка ${pc(d.plan.drr, 1)} (${d.ads.w} дн.)`}</td>{scen.map(([k, p], i) => { const v = p ? unitAt(um, p, d.plan.drr, t, mc).profit : null; return <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50', neg(v))}>{rub(v)}</td>; })}</tr>
-              <tr className="border-t border-slate-100"><td className="py-1.5">Маржа · план</td>{scen.map(([k, p], i) => { const v = p ? unitAt(um, p, adsPlan, t, mc).margin : null; return <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50', v != null && v * 100 < target && 'text-red-700')}>{pc(v)}</td>; })}</tr>
-              <tr className="border-t-2 border-slate-200"><td className="py-1.5">Заказов в день (прогноз)</td>{scen.map(([k, p], i) => <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50')}>{p ? fmt(demand(p), perDay < 10 ? 1 : 0) : '—'}</td>)}</tr>
-              <tr className="border-t border-slate-100 font-semibold"><td className="py-1.5">Прибыль в день (план)</td>{scen.map(([k, p], i) => { const v = p ? demand(p) * bo * unitAt(um, p, adsPlan, t, mc).profit : null; return <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50 rounded-b-lg', neg(v))}>{rub(v)}</td>; })}</tr>
-              <tr><td />{scen.map(([k, p], i) => <td key={k} className="text-right px-3 pt-3">{i > 0 && p ? <button className={clsx(btnS, 'h-8')} onClick={() => setF({ ...f, price: String(p) })}>В цену</button> : null}</td>)}</tr>
+              <tr className="border-t border-slate-100 font-semibold"><td className={clsx(stick, 'py-1.5 pr-4')}>{`Прибыль / шт · факт: ставка ${pc(d.plan.drr, 1)} (${d.ads.w} дн.)`}</td>{scen.map(([k, p], i) => { const v = p ? unitAt(um, p, d.plan.drr, t, mc).profit : null; return <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50', neg(v))}>{rub(v)}</td>; })}</tr>
+              <tr className="border-t border-slate-100"><td className={clsx(stick, 'py-1.5 pr-4')}>Маржа · план</td>{scen.map(([k, p], i) => { const v = p ? unitAt(um, p, adsPlan, t, mc).margin : null; return <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50', v != null && v * 100 < target && 'text-red-700')}>{pc(v)}</td>; })}</tr>
+              <tr className="border-t-2 border-slate-200"><td className={clsx(stick, 'py-1.5 pr-4')}>Заказов в день (прогноз)</td>{scen.map(([k, p], i) => <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50')}>{p ? fmt(demand(p), perDay < 10 ? 1 : 0) : '—'}</td>)}</tr>
+              <tr className="border-t border-slate-100 font-semibold"><td className={clsx(stick, 'py-1.5 pr-4')}>Прибыль в день (план)</td>{scen.map(([k, p], i) => { const v = p ? demand(p) * bo * unitAt(um, p, adsPlan, t, mc).profit : null; return <td key={k} className={clsx('text-right px-3 font-mono', i === 0 && 'bg-slate-50 rounded-b-lg', neg(v))}>{rub(v)}</td>; })}</tr>
+              <tr><td className={stick} />{scen.map(([k, p], i) => <td key={k} className="text-right px-3 pt-3">{i > 0 && p ? <button className={clsx(btnS, 'h-8')} onClick={() => setF({ ...f, price: String(p) })}>В цену</button> : null}</td>)}</tr>
             </tbody></table></div>
           <p className="text-xs text-slate-500 mt-2">«В цену» подставляет значение в «Цена и параметры» — в Ozon уйдёт по «Обновить». Прогноз заказов: эластичность {fmt(e, 2)} {d.plan.elasticity != null ? '(по истории цен товара за 90 дней)' : '(по умолчанию из настроек — цена товара почти не менялась)'}. Затраты на 1 шт — по начислениям за 28 дней.</p>
         </Panel>

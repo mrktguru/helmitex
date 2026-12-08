@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import clsx from 'clsx';
 import type { AnalyticsApi, Scheme } from './api';
 import { unitAt, minPrice, maxAds, type UnitModel, type TaxPeriod, type MarginCfg } from './econ';
-import { Seg, fmt, neg, parse, pc, rub, todayMsk, ProductImg } from './ui';
+import { Seg, fmt, neg, parse, pc, rub, todayMsk, ProductImg, useNarrow } from './ui';
 
 // «Артикулы» — модель артикула и факт (вариант 4, решение 08.12.2026).
 // Слева модель одной проданной штуки для решений о цене и рекламе: Ozon (комиссия, логистика до покупателя, эквайринг, кросс-докинг), реклама, налог, себестоимость.
@@ -48,8 +48,13 @@ function Hint({ tip, children }: { tip: () => TipC; children: React.ReactNode })
   const show = useContext(TipCtx);
   return <span className="cursor-help" onMouseEnter={(e) => show(tip, e.currentTarget)} onMouseLeave={() => show(null)}>{children}</span>;
 }
+// Телефон: показатель в карточке товара — кнопка, касание открывает ту же подсказку
+function TapHint({ tip, children, className }: { tip: () => TipC; children: React.ReactNode; className?: string }) {
+  const show = useContext(TipCtx);
+  return <button type="button" className={clsx('text-left min-w-0 self-start flex flex-col', className)} onClick={(e) => { e.stopPropagation(); show(tip, e.currentTarget); }}>{children}</button>;
+}
 function TipPanel({ c, rect }: { c: TipC; rect: DOMRect }) {
-  const W = 340, below = window.innerHeight - rect.bottom > 300;
+  const W = Math.min(340, window.innerWidth - 16), below = window.innerHeight - rect.bottom > 300;
   const left = Math.min(window.innerWidth - W / 2 - 8, Math.max(W / 2 + 8, rect.left + rect.width / 2));
   return (
     <div role="tooltip" className="fixed z-50 pointer-events-none bg-slate-900 text-slate-50 rounded-lg shadow-lg shadow-slate-900/20 px-3.5 py-2.5 text-[12px] leading-snug animate-[tipin_140ms_cubic-bezier(0.23,1,0.32,1)]"
@@ -177,6 +182,13 @@ export default function SkuTable({ api, scheme, onOpen }: { api: AnalyticsApi; s
     const go = () => setTip({ c: c(), rect: el.getBoundingClientRect() });
     if (tip || Date.now() - tipShownAt.current < 400) go(); else tipTimer.current = window.setTimeout(go, 150);
   };
+  const narrow = useNarrow();
+  // на телефоне подсказка открывается касанием — закрываем касанием в любом другом месте
+  useEffect(() => {
+    if (!tip || !narrow) return;
+    const off = () => setTip(null);
+    window.addEventListener('pointerdown', off); return () => window.removeEventListener('pointerdown', off);
+  }, [tip, narrow]);
   const [ver, setVer] = useState(0);
   useEffect(() => { let live = true; setErr(''); api.skus({ window: +win, scheme }).then((d) => live && setData(d)).catch((e) => live && setErr(e.message)); return () => { live = false; }; }, [win, scheme, ver]);
   const reload = () => setVer((v) => v + 1);
@@ -200,15 +212,21 @@ export default function SkuTable({ api, scheme, onOpen }: { api: AnalyticsApi; s
     <style>{'@keyframes tipin{from{opacity:0}to{opacity:1}}'}</style>
     {tip && <TipPanel c={tip.c} rect={tip.rect} />}
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="text-sm text-slate-600">Реклама в модели</span><Seg value={adm} options={[['fact', 'факт'], ['plan', 'план']]} onChange={setAdm} label="Реклама в модели" />
-        <span className="text-sm text-slate-600 ml-2">Ставка рекламы за</span><Seg value={win} options={[['7', '7 дней'], ['14', '14 дней'], ['30', '30 дней']]} onChange={setWin} label="Окно ставки рекламы" />
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <span className="inline-flex items-center gap-2"><span className="text-sm text-slate-600">Реклама в модели</span><Seg value={adm} options={[['fact', 'факт'], ['plan', 'план']]} onChange={setAdm} label="Реклама в модели" /></span>
+        <span className="inline-flex items-center gap-2 sm:ml-2"><span className="text-sm text-slate-600">Ставка рекламы за</span><Seg value={win} options={[['7', '7 дней'], ['14', '14 дней'], ['30', '30 дней']]} onChange={setWin} label="Окно ставки рекламы" /></span>
         <input value={q} onChange={(e) => setQ(e.target.value)} type="search" placeholder="Поиск по названию или SKU" aria-label="Поиск товара"
-          className="h-8 w-56 border border-slate-300 rounded-lg px-2.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-brand-300" />
-        {data && <span className="text-xs text-slate-500 ml-auto">Потери на невыкупах и вне модели: <b className="font-mono text-slate-700">{rub(lossTotal)}</b> в месяц · клик по строке — подробности</span>}
+          className="h-8 w-full sm:w-56 border border-slate-300 rounded-lg px-2.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-brand-300" />
+        {data && <span className="text-xs text-slate-500 sm:ml-auto">Потери на невыкупах и вне модели: <b className="font-mono text-slate-700">{rub(lossTotal)}</b> в месяц · {narrow ? 'нажмите на товар — подробности, на цифру — как считается' : 'клик по строке — подробности'}</span>}
       </div>
       {err && <p className="text-sm text-red-700 bg-red-50 border border-red-100 rounded-xl px-4 py-3">{err}</p>}
-      {!data ? <div className="bg-white rounded-xl border border-slate-200 p-6 text-sm text-slate-500">Считаю…</div> : (
+      {!data ? <div className="bg-white rounded-xl border border-slate-200 p-6 text-sm text-slate-500">Считаю…</div> : narrow ? (
+        <div className="space-y-2.5">
+          {rows.map((x) => <SkuCard key={x.r.sku} x={x} T={tipsOf(x, { adm, win, tax: data.tax, mc: data.margin })} open={open === x.r.sku} onToggle={() => setOpen(open === x.r.sku ? null : x.r.sku)}
+            api={api} reload={reload} onOpen={onOpen} tax={data.tax} mc={data.margin} />)}
+          {noPrice.length > 0 && <p className="text-xs text-slate-500 px-1">Без цены в Ozon: {noPrice.length} товар(ов) — не показаны.</p>}
+        </div>
+      ) : (
         <div className="bg-white rounded-xl border border-slate-200 overflow-auto max-h-[78vh]" onScroll={() => setTip(null)}>
           <table className="min-w-full border-separate border-spacing-0 text-[13px]">
             <thead>
@@ -264,6 +282,48 @@ export default function SkuTable({ api, scheme, onOpen }: { api: AnalyticsApi; s
   );
 }
 
+// Телефон: товар — карточка; сверху модель на 1 шт, снизу факт за 90 дней; касание шапки раскрывает подробности
+function SkuCard({ x, T, open, onToggle, api, reload, onOpen, tax, mc }: { x: Row; T: ReturnType<typeof tipsOf>; open: boolean; onToggle: () => void; api: AnalyticsApi; reload: () => void; onOpen: (sku: string) => void; tax: TaxPeriod; mc: MarginCfg }) {
+  const r = x.r, md = x.md, N = md.nb;
+  const cell = (tip: () => TipC, l: string, a: React.ReactNode, b?: React.ReactNode, cls?: string) => (
+    <TapHint tip={tip} className="py-1.5 active:bg-slate-100 rounded-md -mx-1 px-1">
+      <div className="text-[11px] text-slate-500 leading-tight">{l}</div>
+      <div className={clsx('font-mono tabular-nums text-[14px] leading-snug whitespace-nowrap', cls)}>{a}</div>
+      {b != null && b !== '' && <div className="font-mono text-[11px] text-slate-500 leading-tight truncate">{b}</div>}
+    </TapHint>);
+  return (
+    <div className={clsx('bg-white rounded-xl border', open ? 'border-brand-300' : 'border-slate-200')}>
+      <button type="button" className="w-full flex items-center gap-3 px-3 pt-3 pb-1 text-left" onClick={onToggle} aria-expanded={open}>
+        <ProductImg src={r.image} />
+        <div className="min-w-0 flex-1"><div className="font-medium leading-tight line-clamp-2">{r.name}</div>
+          <div className="flex items-center gap-2 mt-0.5"><span className="text-xs text-slate-400 font-mono">{r.sku}</span><Badge cls={SRC_CLS[md.src as Src]}>{SRC_TXT[md.src as Src]}</Badge></div></div>
+        <span className={clsx('text-slate-400 transition-transform', open && 'rotate-90')} aria-hidden="true">▸</span>
+      </button>
+      <div className="grid grid-cols-3 gap-x-3 px-3 pb-1.5">
+        <div className="py-1.5"><div className="text-[11px] text-slate-500 leading-tight">Цена</div>
+          <div className="text-[14px] leading-snug"><Editable value={r.price} suffix=" ₽" label={`цена ${r.name}`} onSave={async (v) => { await api.update(r.sku, { price: v }); reload(); }} /></div>
+          {r.limit && r.price < r.limit ? <div className="text-[11px] text-red-600 leading-tight">ниже огранич.</div> : null}</div>
+        {cell(T.profit, 'Прибыль на 1 шт', x.profit != null ? rub(x.profit) : '—', undefined, clsx('font-semibold', neg(x.profit)))}
+        {cell(T.margin, 'Маржа', pc(x.margin), `цель ${r.target}%`, x.margin != null && x.margin * 100 < r.target ? 'text-red-700 font-semibold' : 'font-semibold')}
+        {cell(T.ozon, 'Ozon', rub(x.ozon), pc(x.ozon / r.price, 0))}
+        {cell(T.ads, 'Реклама', rub(x.u.ads), `ДРР ${pc(x.drr, 1)}`)}
+        {cell(T.taxCost, 'Налог и себест.', r.noCost ? <span className="text-amber-700 text-[13px]">нет себест.</span> : rub(x.u.tax + x.u.cost), r.noCost ? undefined : `себест. ${rub(x.u.cost)}`)}
+      </div>
+      <div className="bg-[#fdfbf7] border-t border-[#efe7d6] rounded-b-xl px-3 pt-2 pb-2">
+        <div className="text-[11px] font-semibold text-[#78603a]">Факт за 90 дней</div>
+        <div className="grid grid-cols-3 gap-x-3">
+          {cell(T.buyout, 'Выкуп', N ? pc(N.b, 0) : '—', N ? `${fmt(N.cancelled)} отмен` : 'нет заказов', N && N.b < 0.7 ? 'text-red-700 font-semibold' : '')}
+          {cell(T.nb, 'Невыкупы на 1 шт', x.nb ? rub(x.nb.sold) : '—', topReason(N))}
+          {cell(T.out, 'Вне модели', x.out != null ? rub(x.out, x.out < 10 ? 1 : 0) : '—')}
+          {cell(T.profitFact, 'С невыкупами', x.profitFact != null ? rub(x.profitFact) : '—', undefined, clsx('font-semibold', neg(x.profitFact)))}
+          {cell(T.loss, 'Потери в месяц', x.lossMonth ? rub(x.lossMonth) : '—')}
+        </div>
+      </div>
+      {open && <div className="border-t border-slate-200 bg-slate-50/40 px-3 py-3 rounded-b-xl"><Detail x={x} api={api} reload={reload} onOpen={onOpen} tax={tax} mc={mc} /></div>}
+    </div>
+  );
+}
+
 function Detail({ x, api, reload, onOpen, tax, mc }: { x: Row; api: AnalyticsApi; reload: () => void; onOpen: (sku: string) => void; tax: TaxPeriod; mc: MarginCfg }) {
   const r = x.r, md = x.md, u = x.u, T = md.tariff, F = md.fact90, N = md.nb;
   const tl = 'text-left'; const cell = 'py-1 px-1.5 border-b border-slate-100';
@@ -278,10 +338,10 @@ function Detail({ x, api, reload, onOpen, tax, mc }: { x: Row; api: AnalyticsApi
   const n = N ? N.delivered + N.cancelled : 0;
   const h3 = 'text-sm font-semibold mb-2';
   return (
-    <div className="grid xl:grid-cols-[1.3fr_1fr_0.75fr] gap-6 items-start text-[13px] cursor-default" onClick={(e) => e.stopPropagation()}>
+    <div className="grid grid-cols-[minmax(0,1fr)] xl:grid-cols-[1.3fr_1fr_0.75fr] gap-6 items-start text-[13px] cursor-default" onClick={(e) => e.stopPropagation()}>
       <div>
         <h3 className={h3}>Модель на 1 проданную шт</h3>
-        <table className="w-full">
+        <div className="overflow-x-auto -mx-3 px-3 sm:mx-0 sm:px-0"><table className="w-full min-w-[460px] sm:min-w-0">
           <thead><tr className="text-[11px] text-slate-500"><th className={clsx(tl, 'font-medium pb-1')}>Статья</th><th className="text-right font-medium pb-1 px-1.5">Модель</th><th className={clsx(tl, 'font-medium pb-1 px-1.5')}>Источник</th><th className="text-right font-medium pb-1 px-1.5">Тариф</th><th className="text-right font-medium pb-1 px-1.5">Факт 90 дн.{F ? `, ${fmt(F.qty)} шт` : ''}</th></tr></thead>
           <tbody>
             {line('Цена продажи', rub(r.price), plain('цена'), '', F ? rub(F.avgPrice) : '')}
@@ -295,10 +355,10 @@ function Detail({ x, api, reload, onOpen, tax, mc }: { x: Row; api: AnalyticsApi
             {line('Себестоимость', r.noCost ? <span className="text-amber-700">не задана</span> : minus(u.cost), <Editable value={r.cost} suffix=" ₽" label={`себестоимость ${r.name}`} onSave={async (v) => { await api.setCost(r.sku, { from: todayMsk(), cost: v }); reload(); }} />)}
             {line(<b>Прибыль на 1 шт</b>, <b className={neg(x.profit)}>{x.profit != null ? rub(x.profit) : '—'}</b>, <span className="text-slate-600">маржа {pc(x.margin)}</span>, '', '', 'border-t-2 border-slate-200')}
           </tbody>
-        </table>
-        <div className="grid grid-cols-3 gap-3 mt-3">
+        </table></div>
+        <div className="grid grid-cols-3 gap-2 sm:gap-3 mt-3">
           {[[`Мин. цена для ${r.target}%`, rub(mp), mp != null && mp > r.price ? 'выше текущей' : 'при плановом ДРР'], ['Безубыточность', rub(be), 'прибыль 0'], [`Макс. ДРР для ${r.target}%`, mx == null ? 'недостижимо' : pc(mx, 1), mx != null ? (mx < x.drr ? 'факт выше' : `запас ${pc(mx - x.drr, 1)}`) : '']].map(([l, v, h]) => (
-            <div key={l} className="bg-white border border-slate-200 rounded-lg px-3 py-2"><div className="text-[11px] text-slate-500">{l}</div><div className="font-mono font-semibold">{v}</div><div className="text-[11px] text-slate-500">{h}</div></div>))}
+            <div key={l} className="bg-white border border-slate-200 rounded-lg px-2 sm:px-3 py-2"><div className="text-[11px] text-slate-500 leading-tight">{l}</div><div className="font-mono font-semibold">{v}</div><div className="text-[11px] text-slate-500">{h}</div></div>))}
         </div>
         <p className="text-xs text-slate-500 mt-2">Заказов в день {fmt(r.perDay, r.perDay < 10 ? 1 : 0)}. {md.src.startsWith('t') ? `Продаж мало (${srcHint(md)}) — затраты Ozon по тарифу ${md.s >= 0.5 ? 'FBO' : 'FBS'}.` : `Затраты Ozon по факту: ${srcHint(md)}.`}</p>
         {logiWarn && <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mt-2">Логистика по факту {rub(F.logi)}, в модели по тарифу {rub(u.logi)}. Когда продаж станет ≥ 30 шт, модель перейдёт на факт.</p>}
@@ -309,12 +369,12 @@ function Detail({ x, api, reload, onOpen, tax, mc }: { x: Row; api: AnalyticsApi
         {!N ? <p className="text-slate-500">Заказов за 90 дней нет.</p> : <>
           <table className="w-full">
             <tbody>
-              <tr className="font-semibold"><td className={clsx(cell, tl, 'pl-0')}>Выкуп{N.source === 'shop' && <span className="block text-[11px] font-normal text-slate-500">мало заказов — выкуп магазина</span>}</td><td className={clsx(cell, 'text-right font-mono')}>{pc(N.b, 0)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500 font-mono')}>{fmt(N.delivered)} из {fmt(n)}</td></tr>
-              {N.fbo.d + N.fbo.c > 0 && <tr><td className={clsx(cell, tl, 'pl-0')}>FBO</td><td className={clsx(cell, 'text-right font-mono')}>{pc(N.fbo.d / (N.fbo.d + N.fbo.c), 0)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500 font-mono')}>{N.fbo.d} из {N.fbo.d + N.fbo.c}</td></tr>}
-              {N.fbs.d + N.fbs.c > 0 && <tr><td className={clsx(cell, tl, 'pl-0')}>FBS</td><td className={clsx(cell, 'text-right font-mono')}>{pc(N.fbs.d / (N.fbs.d + N.fbs.c), 0)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500 font-mono')}>{N.fbs.d} из {N.fbs.d + N.fbs.c}</td></tr>}
-              <tr><td className={clsx(cell, tl, 'pl-0')}>Реклама за невыкупленные заказы</td><td className={clsx(cell, 'text-right font-mono')}>{rub(x.nb!.adsSold)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500')}>на 1 проданную</td></tr>
-              <tr><td className={clsx(cell, tl, 'pl-0')}>Логистика туда и обратно<span className="block text-[11px] text-slate-500">{N.afterShip} отказов после отгрузки, {N.logiSrc}</span></td><td className={clsx(cell, 'text-right font-mono')}>{rub(x.nb!.logiSold)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500')}>на 1 проданную</td></tr>
-              <tr className="font-semibold"><td className={clsx(cell, tl, 'pl-0')}>Невыкупы на 1 проданную</td><td className={clsx(cell, 'text-right font-mono')}>{rub(x.nb!.sold)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500 font-mono')}>≈ {rub(x.nb!.month)} в мес.</td></tr>
+              <tr className="font-semibold"><td className={clsx(cell, tl, 'pl-0')}>Выкуп{N.source === 'shop' && <span className="block text-[11px] font-normal text-slate-500">мало заказов — выкуп магазина</span>}</td><td className={clsx(cell, 'text-right font-mono whitespace-nowrap')}>{pc(N.b, 0)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500 font-mono')}>{fmt(N.delivered)} из {fmt(n)}</td></tr>
+              {N.fbo.d + N.fbo.c > 0 && <tr><td className={clsx(cell, tl, 'pl-0')}>FBO</td><td className={clsx(cell, 'text-right font-mono whitespace-nowrap')}>{pc(N.fbo.d / (N.fbo.d + N.fbo.c), 0)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500 font-mono')}>{N.fbo.d} из {N.fbo.d + N.fbo.c}</td></tr>}
+              {N.fbs.d + N.fbs.c > 0 && <tr><td className={clsx(cell, tl, 'pl-0')}>FBS</td><td className={clsx(cell, 'text-right font-mono whitespace-nowrap')}>{pc(N.fbs.d / (N.fbs.d + N.fbs.c), 0)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500 font-mono')}>{N.fbs.d} из {N.fbs.d + N.fbs.c}</td></tr>}
+              <tr><td className={clsx(cell, tl, 'pl-0')}>Реклама за невыкупленные заказы</td><td className={clsx(cell, 'text-right font-mono whitespace-nowrap')}>{rub(x.nb!.adsSold)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500')}>на 1 проданную</td></tr>
+              <tr><td className={clsx(cell, tl, 'pl-0')}>Логистика туда и обратно<span className="block text-[11px] text-slate-500">{N.afterShip} отказов после отгрузки, {N.logiSrc}</span></td><td className={clsx(cell, 'text-right font-mono whitespace-nowrap')}>{rub(x.nb!.logiSold)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500')}>на 1 проданную</td></tr>
+              <tr className="font-semibold"><td className={clsx(cell, tl, 'pl-0')}>Невыкупы на 1 проданную</td><td className={clsx(cell, 'text-right font-mono whitespace-nowrap')}>{rub(x.nb!.sold)}</td><td className={clsx(cell, 'text-right text-[11px] text-slate-500 font-mono')}>≈ {rub(x.nb!.month)} в мес.</td></tr>
             </tbody>
           </table>
           <div className="text-xs font-semibold mt-4 mb-1.5">Причины отмен <span className="font-normal text-slate-500">{fmt(N.cancelled)} шт</span></div>
@@ -343,9 +403,9 @@ function Detail({ x, api, reload, onOpen, tax, mc }: { x: Row; api: AnalyticsApi
         <h3 className={h3}>Вне модели <span className="font-normal text-xs text-slate-500">факт за 90 дней</span></h3>
         {!r.out ? <p className="text-slate-500">Продаж за 90 дней нет.</p> : <>
           <table className="w-full"><tbody>
-            <tr><td className={clsx(cell, tl, 'pl-0')}>Возвраты после покупки<span className="block text-[11px] text-slate-500">выручка минус возвращённая комиссия</span></td><td className={clsx(cell, 'text-right font-mono')}>{rub(r.out.returns, r.out.returns < 10 ? 1 : 0)}</td></tr>
-            {r.out.items.map((i: any) => <tr key={i.key}><td className={clsx(cell, tl, 'pl-0')}>{i.label}</td><td className={clsx(cell, 'text-right font-mono')}>{rub(i.amount, i.amount < 10 ? 1 : 0)}</td></tr>)}
-            <tr className="font-semibold"><td className={clsx(cell, tl, 'pl-0')}>Итого на 1 проданную</td><td className={clsx(cell, 'text-right font-mono')}>{rub(x.out, (x.out ?? 0) < 10 ? 1 : 0)}</td></tr>
+            <tr><td className={clsx(cell, tl, 'pl-0')}>Возвраты после покупки<span className="block text-[11px] text-slate-500">выручка минус возвращённая комиссия</span></td><td className={clsx(cell, 'text-right font-mono whitespace-nowrap')}>{rub(r.out.returns, r.out.returns < 10 ? 1 : 0)}</td></tr>
+            {r.out.items.map((i: any) => <tr key={i.key}><td className={clsx(cell, tl, 'pl-0')}>{i.label}</td><td className={clsx(cell, 'text-right font-mono whitespace-nowrap')}>{rub(i.amount, i.amount < 10 ? 1 : 0)}</td></tr>)}
+            <tr className="font-semibold"><td className={clsx(cell, tl, 'pl-0')}>Итого на 1 проданную</td><td className={clsx(cell, 'text-right font-mono whitespace-nowrap')}>{rub(x.out, (x.out ?? 0) < 10 ? 1 : 0)}</td></tr>
           </tbody></table>
           <p className="text-[11px] text-slate-500 mt-1.5">За 90 дней, {fmt(r.out.qty)} проданных шт. В прибыль модели не входит.</p>
         </>}

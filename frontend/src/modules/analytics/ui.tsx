@@ -1,5 +1,13 @@
-import { ReactNode, useEffect } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import clsx from 'clsx';
+
+// Узкий экран (телефон, < 640 px — граница sm Tailwind): широкие таблицы заменяются карточками
+const NARROW = '(max-width: 639px)';
+export function useNarrow() {
+  const [v, setV] = useState(() => typeof window !== 'undefined' && window.matchMedia(NARROW).matches);
+  useEffect(() => { const m = window.matchMedia(NARROW); const f = () => setV(m.matches); f(); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, []);
+  return v;
+}
 
 export const fmt = (v: number | null | undefined, d = 0) => (v == null || !Number.isFinite(v) ? '—' : v.toLocaleString('ru-RU', { maximumFractionDigits: d, minimumFractionDigits: 0 }));
 export const rub = (v: number | null | undefined, d = 0) => (v == null || !Number.isFinite(v) ? '—' : `${v < -0.004 ? '−' : ''}${Math.abs(v).toLocaleString('ru-RU', { maximumFractionDigits: d, minimumFractionDigits: d })} ₽`);

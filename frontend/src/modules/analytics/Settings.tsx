@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import clsx from 'clsx';
 import type { AnalyticsApi } from './api';
-import { Panel, ProductImg, Switch, btnP, btnS, fmt, numIn, parse, rub, todayMsk, addDays } from './ui';
+import { Panel, ProductImg, Switch, btnP, btnS, fmt, numIn, parse, rub, todayMsk, addDays, useNarrow } from './ui';
 
 const MODES: [string, string][] = [['usn6', 'УСН «Доходы»'], ['usn15', 'УСН «Доходы − расходы»'], ['usnvat', 'УСН «Доходы» + НДС 5% / 7% (без вычетов)'], ['osno', 'ОСНО: НДС + налог на прибыль']];
 const CATS: [string, string][] = [['acq', 'Эквайринг'], ['fees', 'Хранение и сборы по товару'], ['subscription', 'Подписка (делится на 30 дней)'], ['shop', 'Прочий расход магазина'], ['ads', 'Реклама (уже учтена по SKU)'], ['ignore', 'Не учитывать']];
@@ -66,7 +66,7 @@ function XdockForm({ x, zones, save }: { x: any; zones: string[]; save: (p: Reco
         <select className={sel} value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Считать кросс-докинг">
           <option value="auto">если есть в начислениях</option><option value="on">всегда</option><option value="off">не считать</option>
         </select>
-        <span className="text-slate-600 ml-2">Упаковка</span>
+        <span className="text-slate-600 sm:ml-2">Упаковка</span>
         <select className={sel} value={pack} onChange={(e) => setPack(e.target.value)} aria-label="Упаковка"><option value="box">коробка</option><option value="pallet">палета</option></select>
       </div>
       <div>
@@ -81,9 +81,9 @@ function XdockForm({ x, zones, save }: { x: any; zones: string[]; save: (p: Reco
           </div>))}
         <div className="flex items-center gap-3"><button className="text-xs text-brand-700 hover:underline" onClick={() => setZs([...zs, { zone: zones[0] ?? '', share: '0' }])}>+ зона</button>{Math.abs(sum - 100) > 0.5 && sum > 0 && <span className="text-[11px] text-slate-500">сумма {fmt(sum)}% — доли нормируются</span>}</div>
       </div>
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-3 gap-2 items-end">
         {([['placeFee', 'Приём грузоместа, ₽'], ['pvzFee', 'Доставка ПВЗ → СЦ, ₽'], ['perPlace', 'Штук в грузоместе']] as const).map(([k, l]) => (
-          <label key={k} className="block"><span className="text-[11px] text-slate-500">{l}</span><input className={clsx(numIn, 'w-full mt-0.5')} value={fees[k]} onChange={(e) => setFees({ ...fees, [k]: e.target.value })} /></label>))}
+          <label key={k} className="block"><span className="block text-[11px] leading-tight text-slate-500">{l}</span><input className={clsx(numIn, 'w-full mt-0.5')} value={fees[k]} onChange={(e) => setFees({ ...fees, [k]: e.target.value })} /></label>))}
       </div>
       <div className="flex justify-end"><button className={btnP} onClick={submit}>Сохранить</button></div>
     </div>
@@ -110,18 +110,23 @@ function CostRow({ p, api, reload, defAds }: { p: any; api: AnalyticsApi; reload
   return (
     <div className="py-2.5">
       <div className="flex flex-wrap items-center gap-3">
-        <ProductImg src={p.image} className="w-9 h-9" />
-        <div className="min-w-0 flex-1"><div className="text-sm font-medium truncate" title={p.name}>{p.name}</div><div className="text-xs text-slate-400 font-mono">{p.sku}</div></div>
-        <label className="text-[11px] text-slate-500">Себест., ₽<input className={clsx(numIn, 'block mt-0.5')} value={cost} onChange={(e) => setCost(e.target.value)} placeholder="—" /></label>
-        <label className="text-[11px] text-slate-500">С даты<input type="date" className="block mt-0.5 h-8 border border-slate-300 rounded-md px-1.5 text-sm" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
-        <label className="text-[11px] text-slate-500">Реклама, %<input className={clsx(numIn, 'block mt-0.5 w-16')} value={ads} onChange={(e) => setAds(e.target.value)} /></label>
-        <button className={clsx(btnP, 'h-8 self-end')} disabled={busy} onClick={save}>Сохранить</button>
+        <div className="flex items-center gap-3 min-w-0 w-full sm:w-auto sm:flex-1">
+          <ProductImg src={p.image} className="w-9 h-9" />
+          <div className="min-w-0 flex-1"><div className="text-sm font-medium line-clamp-2 sm:truncate leading-tight sm:leading-normal" title={p.name}>{p.name}</div><div className="text-xs text-slate-400 font-mono">{p.sku}</div></div>
+        </div>
+        <div className="grid grid-cols-[1fr_1.5fr_0.8fr] gap-2 w-full sm:w-auto sm:flex sm:items-center sm:gap-3">
+          <label className="text-[11px] text-slate-500 min-w-0">Себест., ₽<input className={clsx(numIn, 'block mt-0.5 max-sm:w-full')} value={cost} onChange={(e) => setCost(e.target.value)} placeholder="—" /></label>
+          <label className="text-[11px] text-slate-500 min-w-0">С даты<input type="date" className="block mt-0.5 h-8 border border-slate-300 rounded-md px-1.5 text-sm max-sm:w-full bg-white" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+          <label className="text-[11px] text-slate-500 min-w-0">Реклама, %<input className={clsx(numIn, 'block mt-0.5 w-16 max-sm:w-full')} value={ads} onChange={(e) => setAds(e.target.value)} /></label>
+          <button className={clsx(btnP, 'h-8 self-end hidden sm:block')} disabled={busy} onClick={save}>Сохранить</button>
+        </div>
       </div>
-      <div className="flex items-center gap-4 mt-1 ml-12 text-[12px]">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1.5 sm:mt-1 sm:ml-12 text-[12px]">
         <label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" className="accent-brand-600" checked={toOzon} onChange={(e) => setToOzon(e.target.checked)} />обновить и в Ozon</label>
         {p.costs.length > 0 && <button className="text-brand-700 hover:underline" onClick={() => setOpen(!open)}>{open ? '▾' : '▸'} история ({p.costs.length})</button>}
+        <button className={clsx(btnP, 'h-8 ml-auto sm:hidden')} disabled={busy} onClick={save}>Сохранить</button>
       </div>
-      {open && <ul className="ml-12 mt-1 space-y-0.5 text-xs font-mono text-slate-600">{[...p.costs].reverse().map((c: any) => (
+      {open && <ul className="sm:ml-12 mt-1 space-y-0.5 text-xs font-mono text-slate-600">{[...p.costs].reverse().map((c: any) => (
         <li key={c.from} className="flex items-center gap-3">с {c.from.split('-').reverse().join('.')} — {rub(c.cost, 2)}<button className="text-red-600 hover:underline font-ui" onClick={async () => { if (confirm('Удалить запись?')) { await api.deleteCost(p.sku, c.from); reload(); } }}>удалить</button></li>))}</ul>}
     </div>
   );
@@ -172,16 +177,23 @@ function MarginForm({ m, defaults, save }: { m: any; defaults: any; save: (p: Re
 
 function FeeTypes({ list, current, save }: { list: any[]; current: Record<string, any>; save: (p: Record<string, unknown>) => Promise<void> }) {
   const [v, setV] = useState<Record<string, { label: string; cat: string }>>(() => Object.fromEntries(list.map((x) => [x.key, { label: x.label, cat: x.cat }])));
+  const narrow = useNarrow();
   return (
     <div>
-      <table className="w-full text-sm"><thead><tr className="text-xs text-slate-500"><th className="text-left font-medium py-1">Тип</th><th className="text-left font-medium">Название</th><th className="text-left font-medium">Категория</th><th className="text-right font-medium">Сумма за 60 дн.</th></tr></thead>
+      {narrow ? <div className="divide-y divide-slate-100">{list.map((x) => (
+        <div key={x.key} className="py-2.5 space-y-1.5">
+          <div className="flex justify-between gap-3 text-xs"><span className="font-mono text-slate-500 truncate" title={x.code}>{x.key.startsWith('item') ? 'по товару' : 'магазин'} · {x.key.split(':')[1]}</span><span className="font-mono text-slate-700 shrink-0">{rub(x.amount)}</span></div>
+          <input className="w-full h-8 border border-slate-300 rounded-md px-2 text-sm" aria-label="Название" value={v[x.key]?.label ?? ''} onChange={(e) => setV({ ...v, [x.key]: { ...v[x.key], label: e.target.value } })} />
+          <select className="w-full h-8 border border-slate-300 rounded-md px-1.5 text-sm bg-white" aria-label="Категория" value={v[x.key]?.cat} onChange={(e) => setV({ ...v, [x.key]: { ...v[x.key], cat: e.target.value } })}>{CATS.map(([c, l]) => <option key={c} value={c}>{l}</option>)}</select>
+        </div>))}</div>
+      : <table className="w-full text-sm"><thead><tr className="text-xs text-slate-500"><th className="text-left font-medium py-1">Тип</th><th className="text-left font-medium">Название</th><th className="text-left font-medium">Категория</th><th className="text-right font-medium">Сумма за 60 дн.</th></tr></thead>
         <tbody>{list.map((x) => (
           <tr key={x.key} className="border-t border-slate-100">
             <td className="py-1.5 font-mono text-xs text-slate-500 whitespace-nowrap" title={x.code}>{x.key.startsWith('item') ? 'по товару' : 'магазин'} · {x.key.split(':')[1]}</td>
             <td><input className="w-full max-w-[280px] h-8 border border-slate-300 rounded-md px-2 text-sm" value={v[x.key]?.label ?? ''} onChange={(e) => setV({ ...v, [x.key]: { ...v[x.key], label: e.target.value } })} /></td>
             <td><select className="h-8 border border-slate-300 rounded-md px-1.5 text-sm bg-white" value={v[x.key]?.cat} onChange={(e) => setV({ ...v, [x.key]: { ...v[x.key], cat: e.target.value } })}>{CATS.map(([c, l]) => <option key={c} value={c}>{l}</option>)}</select></td>
             <td className="text-right font-mono">{rub(x.amount)}</td>
-          </tr>))}</tbody></table>
+          </tr>))}</tbody></table>}
       <div className="flex justify-end mt-3"><button className={btnP} onClick={() => { const changed = Object.fromEntries(Object.entries(v).filter(([k, x]) => { const o = list.find((y) => y.key === k); return !o || o.label !== x.label || o.cat !== x.cat; })); save({ feeTypes: { ...current, ...changed } }); }}>Сохранить</button></div>
       <p className="text-[11px] text-slate-500 mt-1">{fmt(list.length)} типов. Подписки (Premium Plus и др.) делятся на 30 дней от даты списания; реклама по SKU берётся из Performance API, поэтому строки «Реклама» не учитываются второй раз.</p>
     </div>

@@ -33,20 +33,22 @@ export default function AnalyticsApp({ api, title = 'Аналитика' }: { ap
   return (
     <PremiumContext.Provider value={premium}>
     <div className="space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
+      <div className="flex items-center sm:items-end justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight">{tab === 'set' ? 'Настройки аналитики' : title}</h1>
-          <p className="text-sm text-slate-500 mt-1">Юнит-экономика Ozon по живым данным: начисления, заказы, реклама, себестоимость и налоги.{syncing ? ' Догружаю данные Ozon…' : ''}{status && !status.perf ? ' Нет Performance API — «оплата за заказ» по товарам не загружается.' : ''}</p>
+          {/* на телефоне — только предупреждения, без описания раздела */}
+          <p className={clsx('text-sm text-slate-500 mt-1', !syncing && !(status && !status.perf) && 'hidden sm:block')}><span className="hidden sm:inline">Юнит-экономика Ozon по живым данным: начисления, заказы, реклама, себестоимость и налоги.</span>{syncing ? ' Догружаю данные Ozon…' : ''}{status && !status.perf ? ' Нет Performance API — «оплата за заказ» по товарам не загружается.' : ''}</p>
         </div>
         {tab === 'set'
-          ? <button className={btnS} onClick={() => set({ tab: p.get('back') ?? 'sum', back: null })}>← К отчётам</button>
-          : <button className={btnS} onClick={() => set({ tab: 'set', back: tab })}>⚙ Настройки</button>}
+          ? <button className={clsx(btnS, 'shrink-0')} onClick={() => set({ tab: p.get('back') ?? 'sum', back: null })}>← К отчётам</button>
+          : <button className={clsx(btnS, 'shrink-0')} onClick={() => set({ tab: 'set', back: tab })} aria-label="Настройки">⚙<span className="hidden sm:inline"> Настройки</span></button>}
       </div>
       {/* меню — сразу под заголовком; переключатели схемы и периода — внутри блоков Сводки и Заказов */}
-      {tab !== 'set' && <div role="tablist" className="flex gap-1 border-b border-slate-200 overflow-x-auto">
+      {tab !== 'set' && <div role="tablist" className="flex gap-0.5 sm:gap-1 border-b border-slate-200 overflow-x-auto -mx-3 px-3 sm:mx-0 sm:px-0">
         {([['sum', 'Сводка'], ['sku', 'Артикулы'], ['orders', 'Заказы'], ['card', 'Карточка артикула']] as [Tab, string][]).map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} onClick={() => set({ tab: k, sku: k === 'card' ? sku ?? products[0]?.sku ?? null : sku })}
-            className={clsx('px-4 h-10 text-sm -mb-px border-b-2 whitespace-nowrap transition-colors', tab === k ? 'border-brand-600 text-slate-900 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800')}>{l}</button>
+            className={clsx('px-3 sm:px-4 h-10 text-sm -mb-px border-b-2 whitespace-nowrap transition-colors', tab === k ? 'border-brand-600 text-slate-900 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800')}>
+            {k === 'card' ? <>Карточка<span className="hidden sm:inline"> артикула</span></> : l}</button>
         ))}
       </div>}
 

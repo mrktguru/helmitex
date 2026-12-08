@@ -1,4 +1,4 @@
-import { ReactNode, useRef, useState } from 'react';
+import { ReactNode, useEffect, useRef, useState } from 'react';
 import { C, dayLabel, dm, fmt, pc, rub } from './ui';
 import { Locked, fakeValue, usePremium } from './premium';
 
@@ -58,9 +58,18 @@ export function MultiPanel({ series, panels, tip }: { series: any[]; panels: Pan
   const box = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<{ i: number; x: number; y: number } | null>(null);
   const w = box.current?.clientWidth ?? 1000;
+  const at = (e: { clientX: number; clientY: number }) => { const rc = box.current!.getBoundingClientRect(); const i = Math.max(0, Math.min(s.length - 1, Math.floor((e.clientX - rc.left) / rc.width * s.length))); return { i, x: (i + 0.5) / s.length * rc.width, y: e.clientY - rc.top }; };
+  // телефон: касание показывает день, повторное касание того же дня или касание вне графика — скрывает
+  useEffect(() => {
+    if (!hover) return;
+    const off = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setHover(null); };
+    window.addEventListener('pointerdown', off); return () => window.removeEventListener('pointerdown', off);
+  }, [!!hover]);
+  const tipW = Math.min(300, w);
   return (
-    <div ref={box} className="relative" onMouseLeave={() => setHover(null)}
-      onMouseMove={(e) => { const rc = box.current!.getBoundingClientRect(); const i = Math.max(0, Math.min(s.length - 1, Math.floor((e.clientX - rc.left) / rc.width * s.length))); setHover({ i, x: (i + 0.5) / s.length * rc.width, y: e.clientY - rc.top }); }}>
+    <div ref={box} className="relative" onPointerLeave={(e) => e.pointerType === 'mouse' && setHover(null)}
+      onPointerDown={(e) => { if (e.pointerType === 'mouse') return; const h = at(e); setHover((o) => (o && o.i === h.i ? null : h)); }}
+      onPointerMove={(e) => e.pointerType === 'mouse' && setHover(at(e))}>
       {panels.map((p) => (p.premium && !premium
         // настоящих данных нет — рисуем правдоподобную кривую и размываем
         ? <Locked key={p.t}><PanelSvg p={{ ...p, stack: undefined, right: undefined, lines: [{ v: (r: any) => fakeValue(p.t + r.key), c: p.lines?.[0]?.c ?? (typeof p.stack?.[0]?.c === 'string' ? p.stack[0].c as string : C.fg) }] }} s={s} /></Locked>
@@ -70,8 +79,8 @@ export function MultiPanel({ series, panels, tip }: { series: any[]; panels: Pan
       </div>
       {hover && s[hover.i] && <>
         <div className="absolute top-0 bottom-[18px] w-px bg-slate-900/35 pointer-events-none" style={{ left: hover.x }} />
-        <div className="absolute z-20 w-[300px] bg-white border border-slate-200 rounded-xl shadow-lg text-[12.5px] pointer-events-none"
-          style={{ left: hover.x + 320 > w ? hover.x - 312 : hover.x + 12, top: Math.max(0, hover.y - 80) }}>{tip(s[hover.i])}</div>
+        <div className="absolute z-20 bg-white border border-slate-200 rounded-xl shadow-lg text-[12.5px] pointer-events-none"
+          style={{ width: tipW, left: Math.max(0, Math.min(w - tipW, hover.x + 320 > w ? hover.x - 312 : hover.x + 12)), top: Math.max(0, hover.y - 80) }}>{tip(s[hover.i])}</div>
       </>}
     </div>
   );
