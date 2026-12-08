@@ -556,6 +556,8 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       logi: s * (pr.lastMile + (pr.flowMin + pr.flowMax) / 2) + (1 - s) * (pr.fbsLastMile + (pr.fbsFlowMin + pr.fbsFlowMax) / 2 + pr.fbsFirstMile),
       ret: s * pr.returnFlow + (1 - s) * (pr.fbsFlowMin + pr.fbsFlowMax) / 2, // обратная логистика: FBO — тариф возврата, FBS — средняя магистраль
       acqRate: pr.sellerPrice > 0 && pr.acquiring > 0 ? pr.acquiring / pr.sellerPrice : 0.01,
+      // составляющие — для подсказок «как считается»
+      parts: { commFbo: pr.commFbo, commFbs: pr.commFbs, lastMile: pr.lastMile, flowMin: pr.flowMin, flowMax: pr.flowMax, fboRet: pr.returnFlow, fbsLast: pr.fbsLastMile, fbsMin: pr.fbsFlowMin, fbsMax: pr.fbsFlowMax, fbsFirst: pr.fbsFirstMile },
     } : null;
     const f28 = u28.hasAcc && u28.units >= MODEL_MIN_UNITS, f90 = !f28 && u90.hasAcc && u90.units >= MODEL_MIN_UNITS;
     const U = f28 ? u28 : f90 ? u90 : null;

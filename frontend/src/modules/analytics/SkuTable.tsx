@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import type { AnalyticsApi, Scheme } from './api';
 import { unitAt, minPrice, maxAds, type UnitModel, type TaxPeriod, type MarginCfg } from './econ';
@@ -40,6 +40,31 @@ const NBG: [string, string, string, string][] = [
   ['other', 'Прочие отмены', 'без причины, отмены продавцом и Ozon', '#94a3b8'],
 ];
 
+// ── Подсказки «из чего складывается и как считается»: одна плавающая панель (position: fixed — не обрезается прокруткой таблицы)
+type TipRow = { l: string; v: string; s?: string; b?: boolean };
+type TipC = { title: string; rows: TipRow[]; note?: string };
+const TipCtx = createContext<(c: (() => TipC) | null, el?: HTMLElement) => void>(() => {});
+function Hint({ tip, children }: { tip: () => TipC; children: React.ReactNode }) {
+  const show = useContext(TipCtx);
+  return <span className="cursor-help" onMouseEnter={(e) => show(tip, e.currentTarget)} onMouseLeave={() => show(null)}>{children}</span>;
+}
+function TipPanel({ c, rect }: { c: TipC; rect: DOMRect }) {
+  const W = 340, below = window.innerHeight - rect.bottom > 300;
+  const left = Math.min(window.innerWidth - W / 2 - 8, Math.max(W / 2 + 8, rect.left + rect.width / 2));
+  return (
+    <div role="tooltip" className="fixed z-50 pointer-events-none bg-slate-900 text-slate-50 rounded-lg shadow-lg shadow-slate-900/20 px-3.5 py-2.5 text-[12px] leading-snug animate-[tipin_140ms_cubic-bezier(0.23,1,0.32,1)]"
+      style={{ width: W, left, top: below ? rect.bottom + 6 : rect.top - 6, transform: `translate(-50%, ${below ? '0' : '-100%'})` }}>
+      <div className="font-semibold mb-1.5">{c.title}</div>
+      <div className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1">
+        {c.rows.map((r, i) => [
+          <span key={i + 'l'} className={clsx(r.b ? 'font-semibold border-t border-slate-700 pt-1' : 'text-slate-300')}>{r.l}{r.s && <span className="block text-[11px] text-slate-400">{r.s}</span>}</span>,
+          <span key={i + 'v'} className={clsx('font-mono text-right whitespace-nowrap', r.b && 'font-semibold border-t border-slate-700 pt-1')}>{r.v}</span>])}
+      </div>
+      {c.note && <p className="text-[11px] text-slate-400 mt-2">{c.note}</p>}
+    </div>
+  );
+}
+
 // Расчёт строки: модель (реклама — факт или план) + невыкупы и вне модели по факту
 function calc(r: any, adm: 'fact' | 'plan', tax: TaxPeriod, mc: MarginCfg) {
   const md = r.model; if (!md || !r.price) return null;
@@ -68,6 +93,74 @@ const topReason = (N: any) => {
 };
 const srcHint = (md: any) => (md.src === 'f28' ? `${fmt(md.units28)} шт за 28 дн.` : md.src === 'f90' ? `${fmt(md.units90)} шт за 90 дн.` : md.units28 ? `${fmt(md.units28)} шт за 28 дн.` : md.units90 ? `${fmt(md.units90)} шт за 90 дн.` : 'нет продаж');
 
+// Подсказки по ячейкам строки: состав суммы и формула на цифрах этой строки
+function tipsOf(x: Row, ctx: { adm: 'fact' | 'plan'; win: string; tax: TaxPeriod; mc: MarginCfg }) {
+  const r = x.r, md = x.md, u = x.u, N = md.nb, P = r.price as number, T = md.tariff, tp = T?.parts;
+  const fact = md.src === 'f28' || md.src === 'f90';
+  const srcTxt = md.src === 'f28' ? `факт: средняя по начислениям товара за 28 дн. (${fmt(md.units28)} шт)` : md.src === 'f90' ? `факт: средняя по начислениям товара за 90 дн. (${fmt(md.units90)} шт)` : `тариф Ozon: продаж мало (${srcHint(md)})`;
+  const s = md.s as number; const mix = s > 0.005 && s < 0.995;
+  const fboL = tp ? tp.lastMile + (tp.flowMin + tp.flowMax) / 2 : 0, fbsL = tp ? tp.fbsLast + (tp.fbsMin + tp.fbsMax) / 2 + tp.fbsFirst : 0;
+  const logiHow = fact ? 'доставка до покупателя на 1 проданную по начислениям, без логистики невыкупов'
+    : !tp ? 'по начислениям за 28 дн.'
+    : [s > 0.005 ? `FBO${mix ? ` ${pc(s, 0)}` : ''}: миля ${rub(tp.lastMile)} + магистраль ср. ${rub(tp.flowMin)}…${rub(tp.flowMax)} = ${rub(fboL)}` : '', s < 0.995 ? `FBS${mix ? ` ${pc(1 - s, 0)}` : ''}: миля ${rub(tp.fbsLast)} + магистраль ср. ${rub(tp.fbsMin)}…${rub(tp.fbsMax)} + первая миля ${rub(tp.fbsFirst)} = ${rub(fbsL)}` : ''].filter(Boolean).join('; ');
+  const commHow = fact ? 'фактическая доля комиссии в цене (с 01.12 вместе с компенсацией скидки Ozon)' : tp ? (mix ? `тариф FBO ${pc(tp.commFbo, 0)} × ${pc(s, 0)} + FBS ${pc(tp.commFbs, 0)} × ${pc(1 - s, 0)}` : `тариф ${s >= 0.5 ? 'FBO' : 'FBS'} ${pc(s >= 0.5 ? tp.commFbo : tp.commFbs, 0)}`) : '';
+  const xd = r.xd;
+  const br = md.mu.buyerRate ?? 1;
+  const taxHow = ctx.tax.mode === 'usn6' ? `${ctx.tax.rate}% × оплата покупателя ${rub(P * br)} (${pc(br, 0)} цены)` : ctx.tax.mode === 'usn15' ? `${ctx.tax.rate}% с прибыли, не меньше 1% оплаты покупателя` : ctx.tax.mode === 'usnvat' ? `УСН ${ctx.tax.rate}% + НДС ${ctx.tax.vat}% с оплаты покупателя` : `НДС ${ctx.tax.vat}% и налог на прибыль ${ctx.tax.profitTax}%`;
+  const base = ctx.mc.mode === 'price' ? ['цена', P] : ctx.mc.mode === 'payout' ? ['к выплате от Ozon', u.payout] : ['себестоимость', u.cost];
+  const k = N && N.b > 0 ? (1 - N.b) / N.b : 0, perOrder = P * x.drr;
+  const n = N ? N.delivered + N.cancelled : 0;
+  const outRows: TipRow[] = r.out ? [{ l: 'Возвраты после покупки', v: rub(r.out.returns, 1), s: 'выручка минус возвращённая комиссия' }, ...r.out.items.map((i: any) => ({ l: i.label, v: rub(i.amount, 1) }))] : [];
+  return {
+    price: (): TipC => ({ title: 'Цена продажи', rows: [
+      { l: 'Ваша цена после акций продавца', v: rub(P) }, ...(r.site ? [{ l: 'Платит покупатель на сайте', v: rub(r.site), s: `скидка Ozon ${pc(1 - r.site / P, 0)}, по начислениям` }] : []),
+      ...(r.limit ? [{ l: 'Ограничение для акций', v: rub(r.limit) }] : [])], note: 'От этой цены считаются комиссия, эквайринг, реклама и налог. Нажмите на цену, чтобы изменить её в Ozon.' }),
+    ozon: (): TipC => ({ title: 'Ozon на 1 проданную шт', rows: [
+      { l: `Комиссия ${pc(md.mu.commRate, 1)}`, v: rub(u.comm), s: commHow },
+      { l: 'Логистика до покупателя', v: rub(u.logi), s: logiHow },
+      { l: `Эквайринг ${pc(md.mu.acqRate, 1)}`, v: rub(u.acq), s: fact ? 'по начислениям' : 'оценка Ozon' },
+      { l: 'Кросс-докинг', v: rub(u.xdock), s: xd && xd.liters != null ? `${fmt(xd.liters, 1)} л × ${rub(xd.rate, 2)}/л + ${rub(xd.fixed, 1)} грузоместо${xd.fboShare < 0.995 ? ` × FBO ${pc(xd.fboShare, 0)}` : ''} (норматив)` : 'не считается' },
+      { l: 'Итого Ozon', v: rub(x.ozon), b: true, s: `${pc(x.ozon / P, 0)} цены` }], note: `Источник: ${srcTxt}. Невыкупы, возвраты, размещение и штрафы сюда не входят.` }),
+    ads: (): TipC => ({ title: 'Реклама на 1 шт', rows: [
+      { l: 'Цена', v: rub(P) }, { l: ctx.adm === 'fact' ? `× ДРР факт за ${ctx.win} дн.` : '× плановый ДРР', v: pc(x.drr, 1) }, { l: 'Реклама', v: rub(u.ads), b: true },
+      { l: ctx.adm === 'fact' ? 'Плановый ДРР' : 'Фактический ДРР', v: pc(ctx.adm === 'fact' ? r.adsPlan : r.drr, 1), s: rub(P * (ctx.adm === 'fact' ? r.adsPlan : r.drr)) }],
+      note: ctx.adm === 'fact' ? `ДРР факт = расход на клики ÷ выручка всех заказов товара (реклама + органика) за ${ctx.win} дн. + оплата за заказ. Реклама за невыкупленные заказы — в «Невыкупах».` : 'Плановый ДРР задаётся в подробностях строки. Реклама за невыкупленные заказы — в «Невыкупах».' }),
+    taxCost: (): TipC => ({ title: 'Налог и себестоимость', rows: [
+      { l: 'Налог', v: rub(u.tax), s: taxHow }, { l: 'Себестоимость', v: r.noCost ? 'не задана' : rub(u.cost), s: r.costSource === 'manual' ? 'ручная, действует с даты ввода' : r.costSource === 'ozon' ? 'из Ozon (net_price), ручной нет' : '' },
+      { l: 'Итого', v: rub(u.tax + u.cost), b: true }], note: 'База налога — сколько заплатил покупатель (без баллов и доплат Ozon).' }),
+    profit: (): TipC => ({ title: 'Прибыль на 1 шт (модель)', rows: [
+      { l: 'Цена', v: rub(P) }, { l: '− Ozon', v: rub(-x.ozon) }, { l: '− Реклама', v: rub(-u.ads) }, { l: '− Налог', v: rub(-u.tax) }, { l: '− Себестоимость', v: rub(-u.cost) },
+      { l: 'Прибыль', v: x.profit != null ? rub(x.profit) : '—', b: true }], note: 'Экономика одной проданной штуки при нормальной работе. Невыкупы и разовые расходы — справа, в факте.' }),
+    margin: (): TipC => ({ title: 'Маржа', rows: [
+      { l: ctx.mc.afterTax ? 'Прибыль после налога' : 'Прибыль до налога', v: x.profit != null ? rub(x.profit) : '—' }, { l: `÷ ${base[0]}`, v: rub(base[1] as number) },
+      { l: 'Маржа', v: pc(x.margin), b: true }, { l: 'Цель', v: `${r.target}%` }], note: 'База маржи — в настройках «Аналитики».' }),
+    src: (): TipC => ({ title: 'Откуда затраты Ozon', rows: [
+      { l: 'Продано за 28 дн.', v: `${fmt(md.units28)} шт` }, { l: 'Продано за 90 дн.', v: `${fmt(md.units90)} шт` }, { l: 'Сейчас', v: SRC_TXT[md.src as Src], b: true }],
+      note: '≥ 30 шт за 28 дн. → факт товара за 28 дн.; иначе ≥ 30 шт за 90 дн. → факт за 90 дн.; иначе тарифы Ozon для схемы товара (FBO/FBS).' }),
+    buyout: (): TipC => !N ? { title: 'Выкуп', rows: [{ l: 'Заказов за 90 дн. нет', v: '' }] } : ({ title: 'Выкуп за 90 дней', rows: [
+      { l: 'Доставлено', v: `${fmt(N.delivered)} шт` }, { l: 'Отменено', v: `${fmt(N.cancelled)} шт` }, { l: 'Выкуп', v: pc(N.b, 0), b: true },
+      ...(N.fbo.d + N.fbo.c ? [{ l: 'FBO', v: pc(N.fbo.d / (N.fbo.d + N.fbo.c), 0), s: `${N.fbo.d} из ${N.fbo.d + N.fbo.c}` }] : []),
+      ...(N.fbs.d + N.fbs.c ? [{ l: 'FBS', v: pc(N.fbs.d / (N.fbs.d + N.fbs.c), 0), s: `${N.fbs.d} из ${N.fbs.d + N.fbs.c}` }] : []),
+      ...NBG.filter(([g]) => N.groups[g]).map(([g, l]) => ({ l: `· ${l}`, v: `${N.groups[g]} шт` }))],
+      note: `Выкуп = доставлено ÷ (доставлено + отменено), заказы в пути не считаются.${N.source === 'shop' ? ' У товара меньше 10 заказов — взят выкуп магазина.' : ''}` }),
+    nb: (): TipC => !x.nb ? { title: 'Невыкупы', rows: [{ l: 'Заказов за 90 дн. нет', v: '' }] } : ({ title: 'Невыкупы на 1 проданную шт', rows: [
+      { l: 'Невыкупов на 1 продажу', v: fmt(k, 2), s: `(1 − ${pc(N.b, 0)}) ÷ ${pc(N.b, 0)}` },
+      { l: 'Реклама за невыкупленные', v: rub(x.nb.adsSold), s: `${rub(perOrder)} на заказ × ${fmt(k, 2)}` },
+      { l: 'Логистика туда и обратно', v: rub(x.nb.logiSold), s: N.afterShip ? `${N.afterShip} отказов после отгрузки из ${fmt(n)} заказов, ≈ ${rub(N.perAfter)} каждый (${N.logiSrc})` : 'отказов после отгрузки нет' },
+      { l: 'Невыкупы', v: rub(x.nb.sold), b: true }], note: 'Факт за 90 дней. В модель не входит: показывает, сколько стоят отмены и отказы на каждую продажу.' }),
+    out: (): TipC => !r.out ? { title: 'Вне модели', rows: [{ l: 'Продаж за 90 дн. нет', v: '' }] } : ({ title: 'Вне модели на 1 проданную шт', rows: [...outRows, { l: 'Итого', v: rub(x.out, 1), b: true }],
+      note: `За 90 дней ÷ ${fmt(r.out.qty)} проданных шт. Штрафы, хранение, подписки и кросс-докинг фактом — в Сводке магазина.` }),
+    profitFact: (): TipC => ({ title: 'Прибыль с невыкупами и вне модели', rows: [
+      { l: 'Модель', v: x.profit != null ? rub(x.profit) : '—' }, { l: '− Невыкупы', v: rub(-(x.nb?.sold ?? 0)) }, { l: '− Вне модели', v: rub(-(x.out ?? 0)) },
+      { l: 'Итого на 1 шт', v: x.profitFact != null ? rub(x.profitFact) : '—', b: true }], note: 'Сколько в среднем остаётся с продажи с учётом того, что реально случилось за 90 дней.' }),
+    loss: (): TipC => ({ title: 'Потери в месяц', rows: [
+      ...(N ? [{ l: 'Реклама за отменённые', v: rub(N.cancelled / 3 * perOrder), s: `${fmt(N.cancelled)} отмен за 90 дн. ÷ 3 × ${rub(perOrder)}` },
+        { l: 'Логистика отказов', v: rub(N.afterShip / 3 * N.perAfter), s: `${N.afterShip} отказов ÷ 3 × ${rub(N.perAfter)}` }] : []),
+      ...(r.out ? [{ l: 'Вне модели', v: rub((x.out ?? 0) * r.out.qty / 3), s: `${rub(x.out, 1)} × ${fmt(r.out.qty / 3, 1)} продаж в месяц` }] : []),
+      { l: 'Итого в месяц', v: rub(x.lossMonth), b: true }], note: 'Средний месяц по последним 90 дням, при текущих цене и ДРР.' }),
+  };
+}
+
 export default function SkuTable({ api, scheme, onOpen }: { api: AnalyticsApi; scheme: Scheme; onOpen: (sku: string) => void }) {
   const [win, setWin] = useState<'7' | '14' | '30'>('30');
   const [adm, setAdm] = useState<'fact' | 'plan'>('fact');
@@ -75,9 +168,19 @@ export default function SkuTable({ api, scheme, onOpen }: { api: AnalyticsApi; s
   const [open, setOpen] = useState<string | null>(null);
   const [data, setData] = useState<any>(null);
   const [err, setErr] = useState('');
+  const [tip, setTip] = useState<{ c: TipC; rect: DOMRect } | null>(null);
+  const tipTimer = useRef<number | null>(null); const tipShownAt = useRef(0);
+  // первая подсказка — через 150 мс (не мигает при проходе мышью), соседние — сразу
+  const showTip = (c: (() => TipC) | null, el?: HTMLElement) => {
+    if (tipTimer.current) { clearTimeout(tipTimer.current); tipTimer.current = null; }
+    if (!c || !el) { if (tip) tipShownAt.current = Date.now(); setTip(null); return; }
+    const go = () => setTip({ c: c(), rect: el.getBoundingClientRect() });
+    if (tip || Date.now() - tipShownAt.current < 400) go(); else tipTimer.current = window.setTimeout(go, 150);
+  };
   const [ver, setVer] = useState(0);
   useEffect(() => { let live = true; setErr(''); api.skus({ window: +win, scheme }).then((d) => live && setData(d)).catch((e) => live && setErr(e.message)); return () => { live = false; }; }, [win, scheme, ver]);
   const reload = () => setVer((v) => v + 1);
+  useEffect(() => { const hide = () => setTip(null); window.addEventListener('scroll', hide, { passive: true, capture: true }); return () => window.removeEventListener('scroll', hide, { capture: true }); }, []);
 
   const rows: Row[] = useMemo(() => {
     if (!data) return [];
@@ -93,6 +196,9 @@ export default function SkuTable({ api, scheme, onOpen }: { api: AnalyticsApi; s
   const ftd = 'bg-[#fdfbf7] group-hover:bg-[#f8f5ee]';
 
   return (
+    <TipCtx.Provider value={showTip}>
+    <style>{'@keyframes tipin{from{opacity:0}to{opacity:1}}'}</style>
+    {tip && <TipPanel c={tip.c} rect={tip.rect} />}
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
         <span className="text-sm text-slate-600">Реклама в модели</span><Seg value={adm} options={[['fact', 'факт'], ['plan', 'план']]} onChange={setAdm} label="Реклама в модели" />
@@ -103,7 +209,7 @@ export default function SkuTable({ api, scheme, onOpen }: { api: AnalyticsApi; s
       </div>
       {err && <p className="text-sm text-red-700 bg-red-50 border border-red-100 rounded-xl px-4 py-3">{err}</p>}
       {!data ? <div className="bg-white rounded-xl border border-slate-200 p-6 text-sm text-slate-500">Считаю…</div> : (
-        <div className="bg-white rounded-xl border border-slate-200 overflow-auto max-h-[78vh]">
+        <div className="bg-white rounded-xl border border-slate-200 overflow-auto max-h-[78vh]" onScroll={() => setTip(null)}>
           <table className="min-w-full border-separate border-spacing-0 text-[13px]">
             <thead>
               <tr>
@@ -119,26 +225,26 @@ export default function SkuTable({ api, scheme, onOpen }: { api: AnalyticsApi; s
               </tr>
             </thead>
             <tbody>
-              {rows.map((x) => { const r = x.r, md = x.md, N = md.nb, isOpen = open === r.sku;
+              {rows.map((x) => { const r = x.r, md = x.md, N = md.nb, isOpen = open === r.sku; const T = tipsOf(x, { adm, win, tax: data.tax, mc: data.margin });
                 return [
                   <tr key={r.sku} className={clsx('group cursor-pointer', isOpen ? 'bg-brand-50/60' : 'hover:bg-slate-50/70')} onClick={() => setOpen(isOpen ? null : r.sku)}
                     tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen(isOpen ? null : r.sku); } }} aria-expanded={isOpen}>
                     <td className={clsx(td, 'text-left sticky left-0 z-[5]', isOpen ? 'bg-brand-50' : 'bg-white group-hover:bg-slate-50')}>
                       <div className="flex items-center gap-3 min-w-[230px]"><ProductImg src={r.image} /><div className="min-w-0"><div className="font-medium leading-tight truncate max-w-[220px]" title={r.name}>{r.name}</div><div className="text-xs text-slate-400 font-mono">{r.sku}</div></div></div>
                     </td>
-                    <td className={td}><Two a={<Editable value={r.price} suffix=" ₽" label={`цена ${r.name}`} onSave={async (v) => { await api.update(r.sku, { price: v }); reload(); }} />} b={r.limit && r.price < r.limit ? <span className="text-red-600">ниже огранич.</span> : undefined} /></td>
-                    <td className={td}><Two a={rub(x.ozon)} b={pc(x.ozon / r.price, 0)} /></td>
-                    <td className={td}><Two a={rub(x.u.ads)} b={pc(x.drr, 1)} /></td>
-                    <td className={td}><Two a={r.noCost ? <span className="text-amber-700">нет себест.</span> : rub(x.u.tax + x.u.cost)} b={r.noCost ? undefined : `себест. ${rub(x.u.cost)}`} /></td>
-                    <td className={td}><Two a={x.profit != null ? rub(x.profit) : '—'} cls={clsx('font-semibold', neg(x.profit))} /></td>
-                    <td className={td}><Two a={pc(x.margin)} b={`цель ${r.target}%`} cls={x.margin != null && x.margin * 100 < r.target ? 'text-red-700' : ''} /></td>
-                    <td className={clsx(td, 'text-left')}><Badge cls={SRC_CLS[md.src as Src]}>{SRC_TXT[md.src as Src]}</Badge><div className="text-[11px] text-slate-500">{srcHint(md)}</div></td>
+                    <td className={td}><Hint tip={T.price}><Two a={<Editable value={r.price} suffix=" ₽" label={`цена ${r.name}`} onSave={async (v) => { await api.update(r.sku, { price: v }); reload(); }} />} b={r.limit && r.price < r.limit ? <span className="text-red-600">ниже огранич.</span> : undefined} /></Hint></td>
+                    <td className={td}><Hint tip={T.ozon}><Two a={rub(x.ozon)} b={pc(x.ozon / r.price, 0)} /></Hint></td>
+                    <td className={td}><Hint tip={T.ads}><Two a={rub(x.u.ads)} b={pc(x.drr, 1)} /></Hint></td>
+                    <td className={td}><Hint tip={T.taxCost}><Two a={r.noCost ? <span className="text-amber-700">нет себест.</span> : rub(x.u.tax + x.u.cost)} b={r.noCost ? undefined : `себест. ${rub(x.u.cost)}`} /></Hint></td>
+                    <td className={td}><Hint tip={T.profit}><Two a={x.profit != null ? rub(x.profit) : '—'} cls={clsx('font-semibold', neg(x.profit))} /></Hint></td>
+                    <td className={td}><Hint tip={T.margin}><Two a={pc(x.margin)} b={`цель ${r.target}%`} cls={x.margin != null && x.margin * 100 < r.target ? 'text-red-700' : ''} /></Hint></td>
+                    <td className={clsx(td, 'text-left')}><Hint tip={T.src}><Badge cls={SRC_CLS[md.src as Src]}>{SRC_TXT[md.src as Src]}</Badge><div className="text-[11px] text-slate-500">{srcHint(md)}</div></Hint></td>
                     <td className="w-2.5 p-0 bg-white border-b-0" />
-                    <td className={clsx(td, ftd)}><Two a={N ? pc(N.b, 0) : '—'} b={N ? `${fmt(N.cancelled)} отмен` : 'нет заказов'} cls={N && N.b < 0.7 ? 'text-red-700 font-semibold' : ''} /></td>
-                    <td className={clsx(td, ftd)}><Two a={x.nb ? rub(x.nb.sold) : '—'} b={topReason(N)} /></td>
-                    <td className={clsx(td, ftd)}><Two a={x.out != null ? rub(x.out, x.out < 10 ? 1 : 0) : '—'} /></td>
-                    <td className={clsx(td, ftd)} title={x.profit != null ? `Модель ${rub(x.profit)} − невыкупы ${rub(x.nb?.sold ?? 0)} − вне модели ${rub(x.out ?? 0)}` : ''}><Two a={x.profitFact != null ? rub(x.profitFact) : '—'} cls={clsx('font-semibold', neg(x.profitFact))} /></td>
-                    <td className={clsx(td, ftd)}><Two a={x.lossMonth ? rub(x.lossMonth) : '—'} /></td>
+                    <td className={clsx(td, ftd)}><Hint tip={T.buyout}><Two a={N ? pc(N.b, 0) : '—'} b={N ? `${fmt(N.cancelled)} отмен` : 'нет заказов'} cls={N && N.b < 0.7 ? 'text-red-700 font-semibold' : ''} /></Hint></td>
+                    <td className={clsx(td, ftd)}><Hint tip={T.nb}><Two a={x.nb ? rub(x.nb.sold) : '—'} b={topReason(N)} /></Hint></td>
+                    <td className={clsx(td, ftd)}><Hint tip={T.out}><Two a={x.out != null ? rub(x.out, x.out < 10 ? 1 : 0) : '—'} /></Hint></td>
+                    <td className={clsx(td, ftd)}><Hint tip={T.profitFact}><Two a={x.profitFact != null ? rub(x.profitFact) : '—'} cls={clsx('font-semibold', neg(x.profitFact))} /></Hint></td>
+                    <td className={clsx(td, ftd)}><Hint tip={T.loss}><Two a={x.lossMonth ? rub(x.lossMonth) : '—'} /></Hint></td>
                   </tr>,
                   isOpen && <tr key={r.sku + ':d'}><td colSpan={14} className="border-b-2 border-slate-200 bg-slate-50/40 px-4 py-4"><Detail x={x} api={api} reload={reload} onOpen={onOpen} tax={data.tax} mc={data.margin} /></td></tr>,
                 ];
@@ -154,6 +260,7 @@ export default function SkuTable({ api, scheme, onOpen }: { api: AnalyticsApi; s
         <b> Факт за 90 дней:</b> невыкупы — реклама за невыкупленные заказы и логистика туда-обратно по отказам после отгрузки, на 1 проданную; вне модели — возвраты после покупки, временное размещение, утилизация, упаковка. Штрафы, хранение, подписки, кросс-докинг фактом — в Сводке.
       </p>
     </div>
+    </TipCtx.Provider>
   );
 }
 
