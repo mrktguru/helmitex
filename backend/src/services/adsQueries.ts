@@ -48,7 +48,9 @@ async function fetchDay(day: string, skus: string[]) {
   return [...rows.values()];
 }
 
-/** Загрузить дни, которых нет, и обновить последние 2 дня (данные за них дозревают) */
+/** Загрузить дни, которых нет, и обновить последние 2 дня (данные за них дозревают).
+ *  Ozon выкладывает день D примерно на D+2 — если опоздает, пустые дни перепроверяем ещё неделю. */
+const RECHECK_EMPTY = 7;
 export async function syncQueries(force = false) {
   if (!ozonConfigured()) return;
   const skus = await querySkus();
@@ -56,10 +58,12 @@ export async function syncQueries(force = false) {
   const today = todayMsk();
   const days = dateRange(addDays(today, -HISTORY), today);
   const got = new Map((await prisma.adSyncDay.findMany({ where: { kind: 'queries', date: { in: days.map(dt) } } })).map((r) => [ymd(r.date), r.fetchedAt.getTime()]));
+  const filled = new Set((await prisma.adQueryDay.groupBy({ by: ['date'], where: { date: { gte: dt(addDays(today, -RECHECK_EMPTY)) } } })).map((r) => ymd(r.date)));
   const stale = days.filter((d) => {
     const at = got.get(d);
     if (force || at == null) return true;
-    return d >= addDays(today, -2) && Date.now() - at > 3 * 3600_000;
+    if (Date.now() - at <= 3 * 3600_000) return false;
+    return d >= addDays(today, -2) || (d >= addDays(today, -RECHECK_EMPTY) && !filled.has(d));
   });
   for (const d of stale.reverse()) { // свежие дни — первыми
     let rows: Awaited<ReturnType<typeof fetchDay>> = [];
