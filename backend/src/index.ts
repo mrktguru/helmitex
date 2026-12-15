@@ -20,6 +20,7 @@ import markingRouter from './routes/marking';
 import wbRouter from './routes/wb';
 import printRouter from './routes/print';
 import ozonFbsRouter from './routes/ozonFbs';
+import scannerRouter from './routes/scanner';
 import { syncFbs } from './services/ozonFbs';
 import { syncAllShipments } from './services/fbo';
 import { startFboAuto } from './services/fboBatch';
@@ -67,6 +68,7 @@ app.use('/api/stock', markingRouter);
 app.use('/api/stock', wbRouter);
 app.use('/api/stock', ozonFbsRouter);
 app.use('/api/ads', adsRouter);
+app.use('/api/scanner', scannerRouter);
 app.use('/api/analytics', authMiddleware, analytics.router);
 app.use('/api', batchesRouter);
 

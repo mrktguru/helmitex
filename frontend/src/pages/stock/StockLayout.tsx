@@ -29,6 +29,7 @@ const NAV: NavItem[] = [
       { to: '/stock/ads-carts', label: 'Отложенные корзины', match: ['/stock/ads-carts'] },
     ],
   },
+  { to: '/stock/scanner', label: 'Сканер (тест)', icon: '⌁', match: ['/stock/scanner'] },
   { to: '/stock/catalog', label: 'Справочники', icon: '☰', match: ['/stock/catalog'] },
 ];
 

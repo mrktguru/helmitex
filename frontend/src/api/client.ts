@@ -336,6 +336,9 @@ export const api = {
   getMixPlan: (itemId: string, qty: number) =>
     request<any>(`/stock/mix/plan?${new URLSearchParams({ itemId, qty: String(qty) })}`),
 
+  // Тестовая вкладка сканера
+  scannerLookup: (code: string) => request<any>(`/scanner/lookup?${new URLSearchParams({ code })}`),
+
   // Аналитика рекламы
   adsStatus: () => request<{ seller: boolean; perf: boolean; lastDay: string }>('/ads/status'),
   adsProducts: (from: string, to: string, refresh = false) =>
