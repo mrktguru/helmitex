@@ -34,11 +34,13 @@ import OzonFbs from './pages/stock/OzonFbs';
 import ScannerTest from './pages/stock/ScannerTest';
 import Analytics from './pages/analytics/Analytics';
 import VersionWatcher from './components/VersionWatcher';
+import ErrorBoundary from './components/ErrorBoundary';
 import { PrivateRoute } from './components/PrivateRoute';
 import { AdminRoute } from './components/AdminRoute';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
+    <ErrorBoundary>
     <BrowserRouter>
       <VersionWatcher />
       <Routes>
@@ -92,5 +94,6 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         <Route path="*" element={<Navigate to="/projects" replace />} />
       </Routes>
     </BrowserRouter>
+    </ErrorBoundary>
   </React.StrictMode>
 );

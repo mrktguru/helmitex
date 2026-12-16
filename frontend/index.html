@@ -32,6 +32,60 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      // Вместо серого экрана: если приложение упало или не загрузилось — показываем причину и шлём её на сервер
+      (function () {
+        var shown = false, sent = 0;
+        function report(kind, message, stack) {
+          if (sent++ > 5) return;
+          try {
+            var s = document.querySelector('script[type="module"][src*="/assets/"]');
+            fetch('/api/client-error', { method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+              body: JSON.stringify({ kind: kind, message: String(message || ''), stack: String(stack || ''), url: location.href,
+                bundle: s ? s.getAttribute('src') : '', w: window.innerWidth }) }).catch(function () {});
+          } catch (e) {}
+        }
+        function esc(t) { return String(t).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+        function show(title, detail) {
+          var root = document.getElementById('root');
+          if (shown || !root || root.children.length) return;
+          shown = true;
+          root.innerHTML = '<div style="max-width:560px;margin:12vh auto;padding:24px;font:15px/1.5 system-ui,sans-serif;color:#1e293b;background:#fff;border:1px solid #e2e8f0;border-radius:12px">'
+            + '<div style="font-weight:600;font-size:18px;margin-bottom:8px">' + esc(title) + '</div>'
+            + '<div style="color:#475569;margin-bottom:12px">Обновите страницу. Если не помогло — нажмите «Сбросить вход» и войдите заново. Ошибка уже отправлена разработчику.</div>'
+            + (detail ? '<pre style="white-space:pre-wrap;word-break:break-word;font-size:12px;background:#f8fafc;padding:8px;border-radius:6px;color:#b91c1c;max-height:200px;overflow:auto">' + esc(detail) + '</pre>' : '')
+            + '<button onclick="location.reload()" style="margin-right:8px;padding:8px 14px;border-radius:8px;border:0;background:#2563eb;color:#fff;cursor:pointer">Обновить</button>'
+            + '<button onclick="try{localStorage.clear();sessionStorage.clear()}catch(e){};location.href=\'/login\'" style="padding:8px 14px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;cursor:pointer">Сбросить вход</button>'
+            + '</div>';
+        }
+        window.__appCrash = function (kind, err) {
+          report(kind, err && err.message || err, err && err.stack);
+          show('Страница не открылась из-за ошибки', (err && err.message || err) + '');
+        };
+        window.addEventListener('error', function (e) {
+          var t = e.target;
+          if (t && t !== window && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
+            // не загрузился бандл: блокировка антивирусом/прокси, обрыв сети
+            report('resource', 'Не загрузился ' + (t.src || t.href));
+            if (t.tagName === 'SCRIPT') show('Не удалось загрузить приложение', 'Не загрузился файл ' + (t.src || '') + '. Возможно, его блокирует антивирус, VPN или прокси.');
+            return;
+          }
+          report('error', e.message, e.error && e.error.stack);
+          show('Страница не открылась из-за ошибки', e.message);
+        }, true);
+        window.addEventListener('unhandledrejection', function (e) {
+          var r = e.reason;
+          if (!document.getElementById('root').children.length) report('rejection', r && r.message || r, r && r.stack);
+        });
+        setTimeout(function () {
+          var root = document.getElementById('root');
+          if (root && !root.children.length) {
+            report('timeout', 'Приложение не отрисовалось за 20 с');
+            show('Приложение не загрузилось', 'Скрипт страницы не запустился за 20 секунд. Возможно, его блокирует антивирус, VPN или прокси, или браузер устарел.');
+          }
+        }, 20000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

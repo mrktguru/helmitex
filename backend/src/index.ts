@@ -54,6 +54,17 @@ app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
+// Ошибки браузера (серый экран у пользователя): index.html и ErrorBoundary присылают сюда — смотреть в docker logs api
+const clientErrLimiter = rateLimit({ windowMs: 60 * 1000, max: 10 });
+app.post('/api/client-error', clientErrLimiter, (req, res) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  const s = (v: unknown, n: number) => String(v ?? '').slice(0, n);
+  console.warn('[client-error]', JSON.stringify({
+    kind: s(b.kind, 40), message: s(b.message, 500), stack: s(b.stack, 2000), url: s(b.url, 300),
+    ua: s(req.headers['user-agent'], 300), bundle: s(b.bundle, 100), w: Number(b.w) || 0,
+  }));
+  res.status(204).end();
+});
 app.use('/api/auth', authLimiter, authRouter);
 app.use('/api/users', usersRouter);
 app.use('/api/projects', projectsRouter);
