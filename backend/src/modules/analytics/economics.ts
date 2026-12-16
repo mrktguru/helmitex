@@ -93,10 +93,11 @@ export function unitAt(u: UnitModel, price: number, adsShare: number, tax: TaxPe
 /** Минимальная цена, при которой маржа ≥ target % (null — недостижимо) */
 export function minPrice(u: UnitModel, adsShare: number, target: number, tax: TaxPeriod, mc: MarginCfg): number | null {
   const ok = (p: number) => (unitAt(u, p, adsShare, tax, mc).margin ?? -1) >= target / 100;
-  let hi = Math.max(100, u.cost * 3);
-  while (!ok(hi)) { hi *= 2; if (hi > 1e6) return null; }
+  // себестоимость NaN (битые данные) давала hi = NaN: «NaN > 1e6» всегда false → вечный цикл, весь API зависал (15.12.2026)
+  let hi = Math.max(100, Number.isFinite(u.cost) ? u.cost * 3 : 0);
+  for (let i = 0; !ok(hi); i++) { hi *= 2; if (hi > 1e6 || i > 30) return null; }
   let lo = 1;
-  while (hi - lo > 1) { const mid = Math.floor((lo + hi) / 2); if (ok(mid)) hi = mid; else lo = mid; }
+  for (let i = 0; hi - lo > 1 && i < 60; i++) { const mid = Math.floor((lo + hi) / 2); if (ok(mid)) hi = mid; else lo = mid; }
   return hi;
 }
 /** Максимальная доля рекламы в цене, при которой маржа ≥ target % */
