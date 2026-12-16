@@ -11,13 +11,13 @@ import Orders from './Orders';
 import { PeriodPicker, Seg, addDays, btnS, todayMsk } from './ui';
 import { PremiumContext } from './premium';
 
-// sum2 — тест: Сводка с выбором артикула (в меню не показывается, открывается по ссылке ?tab=sum2)
-type Tab = 'sum' | 'sum2' | 'sku' | 'orders' | 'card' | 'set';
+type Tab = 'sum' | 'sku' | 'orders' | 'card' | 'set';
 
 export default function AnalyticsApp({ api, title = 'Аналитика' }: { api: AnalyticsApi; title?: string }) {
   const [p, setP] = useSearchParams();
   const today = todayMsk(), yesterday = addDays(today, -1);
-  const tab = (p.get('tab') as Tab) || 'sum';
+  // sum2 — бывшая тестовая вкладка «Сводка с выбором артикула», теперь это обычная Сводка
+  const tab = (p.get('tab') === 'sum2' ? 'sum' : p.get('tab') as Tab) || 'sum';
   const basis = (p.get('basis') as Basis) || 'orders';
   const scheme = (p.get('scheme') as Scheme) || 'all';
   const to = p.get('to') ?? yesterday, from = p.get('from') ?? addDays(to, -27);
@@ -47,8 +47,8 @@ export default function AnalyticsApp({ api, title = 'Аналитика' }: { ap
       {/* меню — сразу под заголовком; переключатели схемы и периода — внутри блоков Сводки и Заказов */}
       {tab !== 'set' && <div role="tablist" className="flex gap-0.5 sm:gap-1 border-b border-slate-200 overflow-x-auto -mx-3 px-3 sm:mx-0 sm:px-0">
         {([['sum', 'Сводка'], ['sku', 'Артикулы'], ['orders', 'Заказы'], ['card', 'Карточка артикула']] as [Tab, string][]).map(([k, l]) => (
-          <button key={k} role="tab" aria-selected={tab === k || (k === 'sum' && tab === 'sum2')} onClick={() => set({ tab: k, sku: k === 'card' ? sku ?? products[0]?.sku ?? null : sku })}
-            className={clsx('px-3 sm:px-4 h-10 text-sm -mb-px border-b-2 whitespace-nowrap transition-colors', tab === k || (k === 'sum' && tab === 'sum2') ? 'border-brand-600 text-slate-900 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800')}>
+          <button key={k} role="tab" aria-selected={tab === k} onClick={() => set({ tab: k, sku: k === 'card' ? sku ?? products[0]?.sku ?? null : sku })}
+            className={clsx('px-3 sm:px-4 h-10 text-sm -mb-px border-b-2 whitespace-nowrap transition-colors', tab === k ? 'border-brand-600 text-slate-900 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800')}>
             {k === 'card' ? <>Карточка<span className="hidden sm:inline"> артикула</span></> : l}</button>
         ))}
       </div>}
@@ -62,12 +62,8 @@ export default function AnalyticsApp({ api, title = 'Аналитика' }: { ap
         </>}
       </div>}
 
-      {tab === 'sum' && <Summary api={api} from={from} to={to} basis={basis} scheme={scheme} onPeriod={(f, t) => set({ from: f, to: t })} onScheme={(v) => set({ scheme: v === 'all' ? null : v })} onBasis={(v) => set({ basis: v === 'orders' ? null : v })} />}
-      {tab === 'sum2' && <>
-        <p className="text-sm bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-2.5">Тестовая страница: Сводка с выбором артикула. Данные настоящие; обычная Сводка не изменилась.</p>
-        <Summary api={api} from={from} to={to} basis={basis} scheme={scheme} onPeriod={(f, t) => set({ from: f, to: t })} onScheme={(v) => set({ scheme: v === 'all' ? null : v })} onBasis={(v) => set({ basis: v === 'orders' ? null : v })}
-          sku={p.get('ssku')} products={products} onSku={(s) => set({ ssku: s })} onOpenCard={(s) => set({ tab: 'card', sku: s })} />
-      </>}
+      {tab === 'sum' && <Summary api={api} from={from} to={to} basis={basis} scheme={scheme} onPeriod={(f, t) => set({ from: f, to: t })} onScheme={(v) => set({ scheme: v === 'all' ? null : v })} onBasis={(v) => set({ basis: v === 'orders' ? null : v })}
+        sku={p.get('ssku')} products={products} onSku={(s) => set({ ssku: s })} onOpenCard={(s) => set({ tab: 'card', sku: s })} />}
       {tab === 'orders' && <Orders api={api} from={from} to={to} scheme={scheme} onPeriod={(f, t) => set({ from: f, to: t })} onScheme={(v) => set({ scheme: v === 'all' ? null : v })} />}
       {tab === 'sku' && <SkuTable api={api} scheme={scheme} onOpen={(s) => set({ tab: 'card', sku: s })} />}
       {tab === 'card' && (sku ?? products[0]?.sku) && <Card api={api} sku={(sku ?? products[0]?.sku)!} from={from} to={to} basis={basis} products={products} onBack={() => set({ tab: 'sku' })} onSelect={(s: string) => set({ sku: s })} />}

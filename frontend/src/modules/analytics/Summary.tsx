@@ -8,7 +8,7 @@ import SkuPicker, { type PickProduct } from './SkuPicker';
 
 type Gran = 'day' | 'week' | 'month';
 
-// sku/onSku — выбор одного артикула (тест: вкладка sum2); без onSku — сводка магазина как раньше
+// sku/onSku — выбор одного артикула («Все товары» — сводка магазина); без onSku выбора нет
 export default function Summary({ api, from, to, basis, scheme, onPeriod, onScheme, onBasis, sku = null, products = [], onSku, onOpenCard }: { api: AnalyticsApi; from: string; to: string; basis: Basis; scheme: Scheme; onPeriod: (from: string, to: string) => void; onScheme: (s: Scheme) => void; onBasis: (b: Basis) => void; sku?: string | null; products?: PickProduct[]; onSku?: (sku: string | null) => void; onOpenCard?: (sku: string) => void }) {
   const [gran, setGran] = useState<Gran>('day');
   const [data, setData] = useState<any>(null);
