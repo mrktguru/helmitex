@@ -39,7 +39,8 @@ export function createRouter(host: AnalyticsHost, store: Store, sync: Sync, cata
     const gran = req.query.gran === 'week' || req.query.gran === 'month' ? req.query.gran : 'day';
     // без month — итог за выбранный период (from–to)
     const month = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month) ? req.query.month : undefined;
-    res.json(await svc.summary({ ...p, gran, basis: basis(req.query), scheme: scheme(req.query), month, win: [7, 14, 30].includes(Number(req.query.win)) ? Number(req.query.win) : undefined }));
+    res.json(await svc.summary({ ...p, gran, basis: basis(req.query), scheme: scheme(req.query), month, win: [7, 14, 30].includes(Number(req.query.win)) ? Number(req.query.win) : undefined,
+      sku: typeof req.query.sku === 'string' && /^\d{1,20}$/.test(req.query.sku) ? req.query.sku : undefined }));
   }));
 
   r.get('/skus', h(async (req, res) => {

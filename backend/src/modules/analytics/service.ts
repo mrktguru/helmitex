@@ -332,7 +332,7 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
   }
 
   // ───────── Сводка магазина ─────────
-  async function summary(q: { from: string; to: string; gran: 'day' | 'week' | 'month'; basis: Basis; scheme: Scheme; month?: string; win?: number }) {
+  async function summary(q: { from: string; to: string; gran: 'day' | 'week' | 'month'; basis: Basis; scheme: Scheme; month?: string; win?: number; sku?: string }) {
     const today = todayMsk();
     // итог — за календарный месяц (month) или за выбранный период; сравнение — с прошлым месяцем
     // (если период — целый месяц или его начало) или с таким же числом дней до периода
@@ -349,12 +349,16 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     }
     const lo = [q.from, pm0].sort()[0], hi = [q.to, mEnd].sort().reverse()[0];
     const c = await context(lo, hi, q.scheme);
+    // sku — сводка одного артикула: расходы магазина (подписки, штрафы, размещение) и «оплата за заказ: все товары»
+    // по товарам не делятся — в артикул не входят, как и в юнит-экономике
+    if (q.sku) c.skus = c.skus.filter((s) => s === q.sku);
+    const shopLvl = !q.sku;
     const all = c.skus;
     const one = (from: string, to: string, basis: Basis, scheme?: Scheme): Bucket => {
       const keep = c.share;
       if (scheme) c.share = (sku: string) => { const qq = c.raw.schemeQty.get(sku); const t = qq ? qq.FBO + qq.FBS : 0; return t > 0 ? (scheme === 'FBO' ? qq!.FBO : qq!.FBS) / t : scheme === 'FBO' ? 1 : 0; };
       // по схеме — расходы магазина долей выручки (иначе каждая схема несла бы их целиком)
-      const b = bucketize(c, dateRange(from, to), basis, 'month', all, !scheme);
+      const b = bucketize(c, dateRange(from, to), basis, 'month', all, !scheme && shopLvl);
       c.share = keep;
       // несколько месяцев → одна корзина
       const r = b.length === 1 ? b[0] : mergeBuckets(c, b);
@@ -366,8 +370,8 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
       return Object.assign({}, r, finish(m, taxFor(c.s.tax, r.dates[0] ?? from), c.s.margin));
     };
     const cur = one(m0, mEnd, q.basis), prev = one(pm0, pmEnd, q.basis);
-    const breakdown = await monthBreakdown(c, m0, mEnd, q.basis);
-    const ozon = ozonGroups(c, m0, mEnd, q.basis);
+    const breakdown = q.sku ? null : await monthBreakdown(c, m0, mEnd, q.basis);
+    const ozon = ozonGroups(c, m0, mEnd, q.basis, shopLvl);
     const schemes = q.scheme === 'all' ? { FBO: pack(one(m0, mEnd, q.basis, 'FBO')), FBS: pack(one(m0, mEnd, q.basis, 'FBS')) } : null;
     const days = dateRange(q.from, q.to);
     // «По заказам»: клики идут за заказами — выручка заказов дня × ставка товара за окно (как в «Заказах» и Карточке).
@@ -389,9 +393,9 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     }
     return {
       month: { key: q.month ?? m0.slice(0, 7), from: m0, to: mEnd, prevFrom: pm0, prevTo: pmEnd, days: dateRange(m0, mEnd).length, cur: pack(cur), prev: pack(prev), schemes, breakdown, ozon, adsSplit },
-      daily: bucketize(c, days, q.basis, 'day', all, true).map(rate).map(pack),
-      buckets: bucketize(c, days, q.basis, q.gran, all, true).map(rate).map(pack),
-      shopFees: shopFeeList(c, m0, mEnd),
+      daily: bucketize(c, days, q.basis, 'day', all, shopLvl).map(rate).map(pack),
+      buckets: bucketize(c, days, q.basis, q.gran, all, shopLvl).map(rate).map(pack),
+      shopFees: shopLvl ? shopFeeList(c, m0, mEnd) : [], sku: q.sku ?? null,
       sync: sync.status(), perf: !!host.perfReport, marginCfg: c.s.margin, // база маржи — для подсказки «как считается»
     };
   }
@@ -405,10 +409,10 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
   // детализация лишь разносит их по статьям Ozon. Чего не удалось разнести — строкой «Прочее» в своей группе.
   type GLine = { key: string; label: string; amount: number; note?: string };
   type Group = { key: string; label: string; amount: number; lines: GLine[] };
-  function ozonGroups(c: Ctx, from: string, to: string, basis: Basis) {
+  function ozonGroups(c: Ctx, from: string, to: string, basis: Basis, shopLvl = true) {
     const days = dateRange(from, to);
     let M = zeroMoney();
-    for (const d of days) M = addMoney(M, dayBucket(c, d, basis, c.skus, true).m);
+    for (const d of days) M = addMoney(M, dayBucket(c, d, basis, c.skus, shopLvl).m);
     const R = finish(M, taxFor(c.s.tax, from), c.s.margin);
     const name = (key: string) => store.feeType(c.s, key).label.replace(/\s*\(тип \d+\)$/, '');
     const code = (key: string) => store.feeType(c.s, key).code ?? '';
@@ -473,14 +477,14 @@ export function createService(host: AnalyticsHost, store: Store, sync: Sync, cat
     }
     // реклама — из статистики Performance, как во всех расчётах модуля
     add('ads', 'click', 'Оплата за клик', -M.adsClick); add('ads', 'cpo', 'Оплата за заказ: выбранные товары', -M.adsOrder);
-    for (const x of c.cpoAll) { const v = days.reduce((a, d) => a + (c.raw.cpo.get(d)?.[x.id] ?? 0), 0); add('ads', 'cpoAll:' + x.id, /оплат[аы] за заказ/i.test(x.title) ? x.title.replace(' - ', ' — ') : `Оплата за заказ — ${x.title}`, -v, 'по товарам Ozon не делит'); }
-    add('ads', 'cpo-rest', 'Оплата за заказ — прочее', -(M.adsAll - c.cpoAll.reduce((a, x) => a + days.reduce((s, d) => s + (c.raw.cpo.get(d)?.[x.id] ?? 0), 0), 0)));
+    for (const x of shopLvl ? c.cpoAll : []) { const v = days.reduce((a, d) => a + (c.raw.cpo.get(d)?.[x.id] ?? 0), 0); add('ads', 'cpoAll:' + x.id, /оплат[аы] за заказ/i.test(x.title) ? x.title.replace(' - ', ' — ') : `Оплата за заказ — ${x.title}`, -v, 'по товарам Ozon не делит'); }
+    if (shopLvl) add('ads', 'cpo-rest', 'Оплата за заказ — прочее', -(M.adsAll - c.cpoAll.reduce((a, x) => a + days.reduce((s, d) => s + (c.raw.cpo.get(d)?.[x.id] ?? 0), 0), 0)));
     // кросс-докинг: оценка по товарам (литраж × тариф × штуки) — для сравнения с фактом Ozon
     let xdEst = 0;
     if (c.xd.on) for (const d of days) for (const sku of c.skus) xdEst += skuDay(c.raw, c.s, store, sku, d, basis, c.umAt(d).get(sku)!, c.costAt, c.share(sku)).xdock;
     // расходы магазина: фактом за день; подписки — на 30 дней
     let shop = 0;
-    for (const d of days) {
+    for (const d of shopLvl ? days : []) {
       for (const [f, v] of Object.entries(c.raw.shop.get(d) ?? {})) {
         if (store.feeType(c.s, f).cat !== 'shop') continue;
         shop += v;

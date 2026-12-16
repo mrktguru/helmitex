@@ -3,11 +3,13 @@ import clsx from 'clsx';
 import type { AnalyticsApi, Basis, Scheme } from './api';
 import { HeatTable, SHOP_METRICS, derive } from './heat';
 import { Legend, MultiPanel } from './charts';
-import { C, Panel, PeriodPicker, Seg, dm, fmt, kr, pc, rub } from './ui';
+import { C, Panel, PeriodPicker, ProductImg, Seg, dm, fmt, kr, pc, rub } from './ui';
+import SkuPicker, { type PickProduct } from './SkuPicker';
 
 type Gran = 'day' | 'week' | 'month';
 
-export default function Summary({ api, from, to, basis, scheme, onPeriod, onScheme, onBasis }: { api: AnalyticsApi; from: string; to: string; basis: Basis; scheme: Scheme; onPeriod: (from: string, to: string) => void; onScheme: (s: Scheme) => void; onBasis: (b: Basis) => void }) {
+// sku/onSku — выбор одного артикула (тест: вкладка sum2); без onSku — сводка магазина как раньше
+export default function Summary({ api, from, to, basis, scheme, onPeriod, onScheme, onBasis, sku = null, products = [], onSku, onOpenCard }: { api: AnalyticsApi; from: string; to: string; basis: Basis; scheme: Scheme; onPeriod: (from: string, to: string) => void; onScheme: (s: Scheme) => void; onBasis: (b: Basis) => void; sku?: string | null; products?: PickProduct[]; onSku?: (sku: string | null) => void; onOpenCard?: (sku: string) => void }) {
   const [gran, setGran] = useState<Gran>('day');
   const [data, setData] = useState<any>(null);
   const [err, setErr] = useState('');
@@ -20,10 +22,11 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
   const setWin = (w: number) => { localStorage.setItem('analytics.orders.win', String(w)); setWinS(w); };
   useEffect(() => {
     let live = true; setBusy(true); setErr('');
-    api.summary({ from, to, gran, basis, scheme, win }).then((d) => live && setData(d)).catch((e) => live && setErr(e.message)).finally(() => live && setBusy(false));
+    api.summary({ from, to, gran, basis, scheme, win, sku: onSku ? sku : null }).then((d) => live && setData(d)).catch((e) => live && setErr(e.message)).finally(() => live && setBusy(false));
     return () => { live = false; };
-  }, [from, to, gran, basis, scheme, win]);
+  }, [from, to, gran, basis, scheme, win, sku]);
 
+  const prod = onSku && sku ? products.find((x) => x.sku === sku) ?? { sku, name: `SKU ${sku}` } : null;
   if (!data) return <Panel><p className="text-sm text-slate-500">{err ? <span className="text-red-700">{err}</span> : 'Считаю… Первый раз модуль загружает начисления Ozon за 4 месяца — это может занять пару минут.'}</p></Panel>;
   const M = derive(data.month.cur), P = derive(data.month.prev);
   const split = data.month.adsSplit as null | { win: number; alloc: number; click: number; resid: number };
@@ -59,7 +62,8 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
 
   const daily = data.daily.map(derive);
   const rows = data.buckets.map(derive);
-  const metrics = basis === 'accr' ? SHOP_METRICS : SHOP_METRICS.filter((m) => m.k !== 'bonus');
+  // у артикула нет расходов магазина и «оплаты за заказ: все товары» — эти строки не показываем
+  const metrics = (basis === 'accr' ? SHOP_METRICS : SHOP_METRICS.filter((m) => m.k !== 'bonus')).filter((m) => !prod || (m.k !== 'shop' && m.k !== 'adsAll'));
   const subs = data.shopFees.filter((f: any) => f.cat === 'subscription');
 
   return (
@@ -69,6 +73,7 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
         {/* схема, база и период — внутри итога; один период управляет итогом, графиком и таблицей */}
         <div className="flex flex-wrap items-center gap-2 pb-3 mb-4 border-b border-slate-100">
           <h2 className="font-semibold text-[17px] mr-2 w-full sm:w-auto">Итог за период</h2>
+          {onSku && <SkuPicker products={products} value={sku} onChange={onSku} />}
           <Seg value={scheme} options={[['all', 'FBO + FBS'], ['FBO', 'FBO'], ['FBS', 'FBS']]} onChange={onScheme} label="Схема" />
           <span title="По заказам — сразу: заказы × выкуп. По начислениям — факт Ozon по дате начисления, приходит с задержкой."><Seg value={basis} options={[['orders', 'По заказам'], ['accr', 'По начислениям']]} onChange={onBasis} label="База" /></span>
           {basis === 'orders' && <span className="inline-flex items-center gap-1.5 text-xs text-slate-500" title="Клики за день = выручка заказов дня × ставка товара за окно (расход на рекламу товара ÷ выручка всех его заказов). Общее с «Заказами» и Карточкой">окно рекламы
@@ -77,6 +82,12 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
           <PeriodPicker from={from} to={to} onChange={onPeriod} />
           {data.month.prevFrom && <span className="sm:ml-auto text-xs text-slate-500">к прошлому периоду: {dm(data.month.prevFrom)} — {dm(data.month.prevTo)}{M.days !== P.days ? ' · по среднему в день' : ''}</span>}
         </div>
+        {prod && <div className="flex items-center gap-3 mb-4 -mt-1">
+          <ProductImg src={prod.image} className="w-12 h-12" />
+          <div className="min-w-0 flex-1"><div className="font-semibold leading-tight truncate" title={prod.name}>{prod.name}</div>
+            <div className="text-xs text-slate-500 font-mono">{prod.offerId ? `${prod.offerId} · ` : ''}SKU {prod.sku}</div></div>
+          {onOpenCard && <button type="button" onClick={() => onOpenCard(prod.sku)} className="shrink-0 text-sm text-brand-700 hover:text-brand-800 hover:underline">Карточка артикула →</button>}
+        </div>}
         <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
           {tiles.map(([l, k, v, up, h], i) => { const x = d(k, up); return (
             <div key={k} className={clsx('rounded-lg border p-3', i === 5 ? 'border-brand-300 bg-brand-50/40' : 'border-slate-200')}>
@@ -113,6 +124,7 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
                     </div>))}
                 </Fragment>);
             })}</div>
+            {prod && <p className="text-xs text-slate-500 mt-2">Только этот артикул: подписки, штрафы, размещение и кампании «оплата за заказ: все товары» по товарам не делятся — они в сводке магазина («Все товары»).</p>}
             {basis === 'orders' && <p className="text-xs text-slate-500 mt-2">По заказам статьи Ozon по товару — оценка по начислениям за 28 дней; детализация как в отчёте Ozon — в режиме «По начислениям».</p>}
             {basis === 'accr' && M.bonus > 0 && <p className="text-xs text-slate-500 mt-2">В «К выплате» учтена компенсация скидки Ozon {rub(M.bonus)} — с 01.12 Ozon начисляет её отдельно от продажи.</p>}
           </div>
@@ -143,7 +155,7 @@ export default function Summary({ api, from, to, basis, scheme, onPeriod, onSche
 
       <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-200">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2"><h2 className="font-semibold">Вся статистика магазина</h2><Seg value={gran} options={[['day', 'Дни'], ['week', 'Недели'], ['month', 'Месяцы']]} onChange={setGran} label="Детализация" /></div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2"><h2 className="font-semibold">{prod ? 'Вся статистика артикула' : 'Вся статистика магазина'}</h2><Seg value={gran} options={[['day', 'Дни'], ['week', 'Недели'], ['month', 'Месяцы']]} onChange={setGran} label="Детализация" /></div>
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500"><span className="flex items-center gap-1.5"><i className="w-3.5 h-3 rounded-sm" style={{ background: 'rgba(21,128,61,.18)' }} />лучше</span><span className="flex items-center gap-1.5"><i className="w-3.5 h-3 rounded-sm" style={{ background: 'rgba(234,88,12,.18)' }} />хуже</span><span>к предыдущему периоду · неполные — по среднему в день</span></div>
         </div>
         <HeatTable rows={rows} metrics={metrics} gran={gran} />
