@@ -67,11 +67,16 @@ export async function newOrders() {
 }
 
 /** Синхронизация поставки: состав, статусы, идентификаторы (ЧЗ, срок годности), стикеры. */
-export async function syncSupply(id: string) {
+async function supplyOrderIds(id: string): Promise<number[]> {
+  const { orderIds } = await wb<{ orderIds: number[] }>('GET', `/api/marketplace/v3/supplies/${encodeURIComponent(id)}/order-ids`, undefined, id, false);
+  return orderIds ?? [];
+}
+
+/** expectIds — задания, только что добавленные в поставку: WB отдаёт их в order-ids с задержкой, поэтому считаем их в составе сразу. */
+export async function syncSupply(id: string, expectIds: number[] = []) {
   const s = await wb<WbSupplyApi>('GET', `/api/v3/supplies/${encodeURIComponent(id)}`, undefined, id, false);
   await upsertSupply(s);
-  const { orderIds } = await wb<{ orderIds: number[] }>('GET', `/api/marketplace/v3/supplies/${encodeURIComponent(id)}/order-ids`, undefined, id, false);
-  const ids = orderIds ?? [];
+  const ids = [...new Set([...(await supplyOrderIds(id)), ...expectIds])];
   const known = await prisma.wbOrder.findMany({ where: { id: { in: ids.map(String) } }, select: { id: true } });
   const knownIds = new Set(known.map((k) => k.id));
   const missing = ids.filter((x) => !knownIds.has(String(x)));
@@ -195,10 +200,17 @@ export async function uploadStickers(supplyId: string, buf: Buffer) {
 }
 
 export async function addOrders(supplyId: string, ids: string[]) {
-  for (const part of chunk(ids.map(Number), 100)) {
+  const nums = ids.map(Number);
+  for (const part of chunk(nums, 100)) {
     await wb('PATCH', `/api/marketplace/v3/supplies/${encodeURIComponent(supplyId)}/orders`, { orders: part }, supplyId);
   }
-  await syncSupply(supplyId);
+  // WB применяет добавление не мгновенно: сразу после 204 order-ids бывает пустым — ждём до ~10 с
+  for (let i = 0; i < 5; i++) {
+    const inSupply = new Set(await supplyOrderIds(supplyId));
+    if (nums.every((n) => inSupply.has(n))) break;
+    await sleep(2000);
+  }
+  await syncSupply(supplyId, nums);
 }
 
 export async function createSupply(name: string): Promise<string> {
