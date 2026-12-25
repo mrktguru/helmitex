@@ -914,6 +914,10 @@ export function startAdsSync(afterSnapshot?: () => Promise<void>) {
     // вчера и сегодня — воронка и реклама по дням каждые 30 минут: без этого реклама за сегодня появлялась
     // только после открытия страницы, и корзины/заказы дня целиком считались органикой
     kick('ads-data', () => ensureData(lastFullDay(), todayMsk()));
+    // цены и акции обновлялись только при открытой странице — без неё журнал не видел изменений цен в кабинете
+    // (18–25.12 ни одной записи); раз в 30 минут — в фоне, ошибки видны в статусе источника
+    prices([]).catch((e) => console.warn('[ads prices]', (e as Error).message));
+    actions().catch((e) => console.warn('[ads actions]', (e as Error).message));
   }).catch((e) => console.warn('[ads intraday]', e));
   const toNext = 30 * 60_000 - (Date.now() % (30 * 60_000));
   setTimeout(() => { snap(); setInterval(snap, 30 * 60_000); }, toNext);

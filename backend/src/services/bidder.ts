@@ -185,7 +185,9 @@ export async function runBidder(campaignId: string, { dry = false } = {}): Promi
 
   const curBid = c.products.reduce((t, p) => t + p.bid, 0) / c.products.length;
   // база = фактическая ставка без модификаторов прошлого запуска (ручные изменения в кабинете подхватываются сами)
-  const base = curBid / (st.lastM && st.lastM > 0 ? st.lastM : 1);
+  // lastM вне разумного (испорченное состояние, например 1e42 после долгого удержания на пороге) — база = текущая ставка
+  const lastM = st.lastM && Number.isFinite(st.lastM) && st.lastM >= 0.05 && st.lastM <= 20 ? st.lastM : 1;
+  const base = curBid / lastM;
   metrics.bid = round(curBid);
   if (cfg.goal === 'BOOST') {
     const B: BoostCfg = { ...DEFAULT_BOOST, ...(cfg.mods as any)?.boost };
@@ -370,9 +372,15 @@ export async function runBidder(campaignId: string, { dry = false } = {}): Promi
   }
   target = applyFloor(st, now, target, reasons);
   metrics.target = target;
-  metrics.base = round(newBase);
 
   if (st.day !== today) { st.day = today; st.changes = 0; }
+  // база не уходит от фактически выставленной ставки дальше одного шага: иначе, пока ставку держат порог Ozon,
+  // потолок или тормоз «не повышаю», база сдвигается каждые 30 минут и копится геометрически (Unitex: 1e-42)
+  {
+    const anchor = target / m, step = L.maxStepPct / 100;
+    if (m > 0 && target > 0) newBase = Math.min(anchor * (1 + step), Math.max(anchor * (1 - step), newBase));
+  }
+  metrics.base = round(newBase);
   st.baseBid = newBase;
   st.lastM = curBid / newBase; // пока ставка не изменена
 
