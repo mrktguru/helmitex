@@ -185,12 +185,10 @@ const kiOf = (code: string) => code.split('\x1d')[0];
 /** Коды ЧЗ в .xlsx: A — код полностью (с проверочным кодом 91 и криптоподписью 92), B — КИ (для ввода в оборот). */
 export async function kiXlsx(codes: string[]): Promise<Buffer> {
   const wbk = new ExcelJS.Workbook();
+  // Формат ЧЗ «Заполнение документа из файла»: первый столбец — КИ без кода проверки, без заголовка, без дублей
   const ws = wbk.addWorksheet('Коды');
-  ws.columns = [
-    { header: 'Код маркировки полностью', key: 'full', width: 95, style: { numFmt: '@' } },
-    { header: 'КИ (без криптохвоста)', key: 'ki', width: 40, style: { numFmt: '@' } },
-  ];
-  ws.getRow(1).font = { bold: true };
-  for (const c of codes) ws.addRow({ full: xlsxCode(c), ki: kiOf(c) });
+  ws.getColumn(1).width = 40;
+  ws.getColumn(1).numFmt = '@';
+  for (const ki of [...new Set(codes.map(kiOf))]) ws.addRow([ki]);
   return Buffer.from(await wbk.xlsx.writeBuffer());
 }

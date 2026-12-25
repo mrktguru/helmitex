@@ -443,10 +443,11 @@ export async function resendRejected(supplyId: string) {
   return { reset: ids.length, ...(await sendMeta(supplyId)) };
 }
 
-/** Коды ЧЗ поставки полностью — в .xlsx уходят полным кодом и КИ (для ввода в оборот в Честном знаке). */
+/** Коды ЧЗ поставки, которые WB отклонил (эмитирован / нанесён / не найден…), — для ввода в оборот в Честном знаке.
+ *  Принятые WB коды уже в обороте: в файле для ЧЗ они дают ошибку «недопустимый статус». */
 export async function supplyKi(supplyId: string): Promise<string[]> {
   const orders = await prisma.wbOrder.findMany({ where: { supplyId, canceled: false, czCodeId: { not: null } }, include: { czCode: true } });
-  return orders.map((o) => o.czCode?.code).filter((x): x is string => !!x);
+  return orders.filter((o) => KIZ_BAD(metaDecision(o.meta, 'sgtin'))).map((o) => o.czCode?.code).filter((x): x is string => !!x);
 }
 
 // ───────────── Отгрузка ─────────────

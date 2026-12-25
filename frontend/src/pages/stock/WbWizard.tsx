@@ -426,9 +426,10 @@ function StepCz({ data, reload, done, assigned, total, accepted, wbTotal }: { da
         {rejected.length > 0 && (
           <div className="text-sm bg-red-50 border border-red-200 rounded-lg p-3 mb-4 space-y-2">
             <p className="text-red-800"><b>WB отклонил {rejected.length} КИЗ</b>: {KIZ_LABEL[rejected[0].kizDecision] ?? rejected[0].kizDecision}.</p>
-            <p className="text-red-800">Коды нужно ввести в оборот в личном кабинете Честного знака (документ «Ввод в оборот»), затем нажать «Отправить отклонённые повторно».</p>
+            <p className="text-red-800">Скачайте файл — в нём только отклонённые коды (КИ без криптохвоста, один столбец, как требует ЧЗ).
+              В личном кабинете Честного знака:{rejected.some((o: any) => o.kizDecision === 'sgtinEmitted') && <> <b>1)</b> для кодов «эмитирован» сначала «Отчёт о нанесении» (документ из файла), дождитесь статуса «Нанесён»;</>} <b>{rejected.some((o: any) => o.kizDecision === 'sgtinEmitted') ? '2) ' : ''}</b>«Ввод в оборот» → «Загрузить файл». Когда документ обработан успешно — нажмите «Отправить отклонённые повторно».</p>
             <div className="flex flex-wrap gap-2">
-              <button className={btnSecondary} onClick={() => downloadFile(`/stock/wb/supplies/${encodeURIComponent(data.supply.id)}/ki.xlsx`, `КИ ${data.supply.id}.xlsx`).catch((e) => setNotes([e.message]))}>⇩ Коды для ввода в оборот (.xlsx)</button>
+              <button className={btnSecondary} onClick={() => downloadFile(`/stock/wb/supplies/${encodeURIComponent(data.supply.id)}/ki.xlsx`, `КИ ${data.supply.id}.xlsx`).catch((e) => setNotes([e.message]))}>⇩ Отклонённые коды для ЧЗ (.xlsx)</button>
               <button className={btnPrimary} disabled={!!busy} onClick={resend}>{busy === 'resend' ? 'Отправка…' : 'Отправить отклонённые повторно'}</button>
             </div>
           </div>
