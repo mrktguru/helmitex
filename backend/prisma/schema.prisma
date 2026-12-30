@@ -239,6 +239,7 @@ model StockDocLine {
   barrel      String?
   state       ProductState @default(NONE)
   reason      String?
+  replacesItemId String? // замес: строка рецептуры, где компонент заменён другим (что было по рецептуре)
 }
 
 model StockMove {

@@ -34,6 +34,7 @@ const lineSchema = z.object({
   reason: z.string().max(300).nullable().optional(),
   planQty: z.number().nonnegative().nullable().optional(),
   stage: z.number().int().nullable().optional(),
+  replacesItemId: z.string().uuid().nullable().optional(),
 });
 const docTypes = ['RECEIPT', 'OPENING', 'ADJUSTMENT', 'MIX', 'FILL', 'QUANT'] as const;
 const docSchema = z.object({
@@ -70,6 +71,7 @@ function lineData(l: z.infer<typeof lineSchema>, sort: number) {
     reason: l.reason || null,
     planQty: l.planQty ?? null,
     stage: l.stage ?? null,
+    replacesItemId: l.replacesItemId ?? null,
   };
 }
 

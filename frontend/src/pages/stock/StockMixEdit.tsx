@@ -13,6 +13,7 @@ interface Line {
   lotId: string;
   reason: string;
   lotNumber?: string | null;
+  replacesItemId: string | null; // компонент рецептуры, вместо которого взят itemId
 }
 
 let seq = 0;
@@ -65,7 +66,7 @@ export default function StockMixEdit() {
     setExpManual(!!d.expiresAt);
     setLines(d.lines.map((l: any) => ({
       key: String(++seq), itemId: l.itemId, stage: l.stage ?? 1, planQty: l.planQty, qty: numStr(l.qty),
-      lotId: l.lotId ?? '', reason: l.reason ?? '', lotNumber: l.lotNumber,
+      lotId: l.lotId ?? '', reason: l.reason ?? '', lotNumber: l.lotNumber, replacesItemId: l.replacesItemId ?? null,
     })));
     setOutput(d.outputLotNumber ? { number: d.outputLotNumber, unitCost: null } : null);
   }
@@ -127,11 +128,11 @@ export default function StockMixEdit() {
       const short: string[] = [];
       for (const pl of plan.lines) {
         for (const a of pl.allocations) {
-          next.push({ key: String(++seq), itemId: pl.item.id, stage: pl.stage, planQty: a.qty, qty: numStr(a.qty), lotId: a.lotId ?? '', reason: '' });
+          next.push({ key: String(++seq), itemId: pl.item.id, stage: pl.stage, planQty: a.qty, qty: numStr(a.qty), lotId: a.lotId ?? '', reason: '', replacesItemId: null });
         }
         if (pl.shortage > 0) {
           short.push(`${itemLabel(pl.item)}: не хватает ${kgStr(pl.shortage)}`);
-          next.push({ key: String(++seq), itemId: pl.item.id, stage: pl.stage, planQty: pl.shortage, qty: numStr(pl.shortage), lotId: '', reason: '' });
+          next.push({ key: String(++seq), itemId: pl.item.id, stage: pl.stage, planQty: pl.shortage, qty: numStr(pl.shortage), lotId: '', reason: '', replacesItemId: null });
         }
       }
       // Режим «по воде»: вода первого этапа — ровно столько, сколько залито в бочку
@@ -143,13 +144,13 @@ export default function StockMixEdit() {
         }
       }
       setLines(next);
-      if (short.length) setWarn('Сырья на складе недостаточно — ' + short.join('; '));
+      if (short.length) setWarn('Сырья на складе недостаточно — ' + short.join('; ') + '. Недостающее можно заменить другим сырьём: «⇄ заменить» в строке компонента.');
     } catch (e: any) { setError(e.message); }
   }
 
   function addCorrection() {
     const stage = lines.length ? lines[lines.length - 1].stage : 1;
-    setLines((ls) => [...ls, { key: String(++seq), itemId: '', stage, planQty: null, qty: '', lotId: '', reason: '' }]);
+    setLines((ls) => [...ls, { key: String(++seq), itemId: '', stage, planQty: null, qty: '', lotId: '', reason: '', replacesItemId: null }]);
   }
 
   const planTotal = lines.reduce((s, l) => s + (l.planQty ?? 0), 0);
@@ -193,6 +194,7 @@ export default function StockMixEdit() {
       comment: head.comment || null,
       lines: lines.map((l) => ({
         itemId: l.itemId, lotId: l.lotId || null, qty: parseNum(l.qty)!, planQty: l.planQty, stage: l.stage, reason: l.reason || null,
+        replacesItemId: l.replacesItemId,
       })),
     };
   }
@@ -234,6 +236,32 @@ export default function StockMixEdit() {
 
   const lotsFor = (itemId: string) => balances.filter((b) => b.lot.item.id === itemId)
     .sort((a, b) => (a.lot.expiresAt ? Date.parse(a.lot.expiresAt) : Infinity) - (b.lot.expiresAt ? Date.parse(b.lot.expiresAt) : Infinity));
+
+  // Замена компонента рецептуры другим сырьём: норма остаётся, меняются позиция и лот
+  const [swapKey, setSwapKey] = useState<string | null>(null);
+  function swap(l: Line, itemId: string) {
+    const orig = l.replacesItemId ?? l.itemId;
+    const lot = lotsFor(itemId).find((b) => b.qty > 0);
+    patch(l.key, { itemId, replacesItemId: itemId === orig ? null : orig, lotId: lot?.lotId ?? '' });
+    setSwapKey(null);
+  }
+  function swapOptions(l: Line) {
+    const orig = rawById.get(l.replacesItemId ?? l.itemId);
+    const stock = (id: string) => lotsFor(id).reduce((s, b) => s + b.qty, 0);
+    const opt = (r: any) => <option key={r.id} value={r.id}>{itemLabel(r)} · {fmtQty(stock(r.id))} {r.unit}{r.id === orig?.id ? ' (по рецептуре)' : ''}</option>;
+    const pool = raws.filter((r) => !r.noStock && !r.archived);
+    const same = pool.filter((r) => orig?.kind && r.kind === orig.kind);
+    const rest = pool.filter((r) => !same.includes(r));
+    return (
+      <>
+        <option value="" disabled>— чем заменить —</option>
+        {same.length > 0 && <optgroup label={`Тот же тип: ${orig.kind}`}>{same.map(opt)}</optgroup>}
+        <optgroup label="Всё сырьё">{rest.map(opt)}</optgroup>
+      </>
+    );
+  }
+  const replacedNote = (l: Line) => l.replacesItemId
+    ? <span className="text-xs text-violet-700 ml-1">вместо {itemLabel(rawById.get(l.replacesItemId))}</span> : null;
 
   let lastStage = -1;
 
@@ -335,6 +363,17 @@ export default function StockMixEdit() {
                             <>
                               {it ? itemLabel(it) : '…'}
                               {l.planQty == null && <span className="text-xs text-amber-700 ml-1">корр.{l.reason && `: ${l.reason}`}</span>}
+                              {replacedNote(l)}
+                              {l.planQty != null && !readOnly && (swapKey === l.key ? (
+                                <select autoFocus value="" onChange={(e) => swap(l, e.target.value)} onBlur={() => setSwapKey(null)} className={inputCls + ' mt-1 w-full text-xs'}>
+                                  {swapOptions(l)}
+                                </select>
+                              ) : (
+                                <span className="ml-2 text-xs whitespace-nowrap">
+                                  <button onClick={() => setSwapKey(l.key)} className="text-brand-600 hover:underline" title="Взять вместо этого компонента другое сырьё">⇄ заменить</button>
+                                  {l.replacesItemId && <button onClick={() => swap(l, l.replacesItemId!)} className="ml-2 text-slate-500 hover:underline">вернуть</button>}
+                                </span>
+                              ))}
                             </>
                           )}
                         </td>
@@ -456,7 +495,7 @@ export default function StockMixEdit() {
                     {head2 && <tr><td colSpan={6} className="border border-slate-400 px-1.5 py-1 font-bold bg-slate-100">Этап {l.stage}{stages[l.stage] ? ` · ${stages[l.stage]}` : ''}</td></tr>}
                     <tr>
                       <td className="border border-slate-400 px-1.5 py-1 w-6">{n}</td>
-                      <td className="border border-slate-400 px-1.5 py-1">{itemLabel(rawById.get(l.itemId))}</td>
+                      <td className="border border-slate-400 px-1.5 py-1">{itemLabel(rawById.get(l.itemId))}{l.replacesItemId && ` (вместо ${itemLabel(rawById.get(l.replacesItemId))})`}</td>
                       <td className="border border-slate-400 px-1.5 py-1 whitespace-nowrap">{kgStr(l.planQty!)}</td>
                       <td className="border border-slate-400 px-1.5 py-1 w-20" />
                       <td className="border border-slate-400 px-1.5 py-1 w-28 text-slate-500">{rawById.get(l.itemId)?.noStock ? '—' : l.lotNumber ?? lotsFor(l.itemId).find((b) => b.lotId === l.lotId)?.lot.number ?? ''}</td>
