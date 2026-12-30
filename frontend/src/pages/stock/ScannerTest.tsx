@@ -19,6 +19,7 @@ interface Scan {
   msPerChar: number | null;
   lookup?: any;
   lookupError?: string;
+  keys?: string[]; // журнал «необычных» клавиш во время скана (HID) — чтобы увидеть, чем сканер шлёт GS
 }
 
 // ---------- разбор ----------
@@ -136,10 +137,10 @@ export default function ScannerTest() {
   const idRef = useRef(1);
   const hasSerial = typeof navigator !== 'undefined' && 'serial' in navigator;
 
-  function addScan(raw: string, source: Scan['source'], msPerChar: number | null) {
+  function addScan(raw: string, source: Scan['source'], msPerChar: number | null, keys?: string[]) {
     if (!raw) return;
     const id = idRef.current++;
-    setScans((s) => [{ id, at: new Date(), source, raw, msPerChar }, ...s].slice(0, 50));
+    setScans((s) => [{ id, at: new Date(), source, raw, msPerChar, keys }, ...s].slice(0, 50));
     api.scannerLookup(raw)
       .then((lookup) => setScans((s) => s.map((x) => (x.id === id ? { ...x, lookup } : x))))
       .catch((e) => setScans((s) => s.map((x) => (x.id === id ? { ...x, lookupError: String(e?.message ?? e) } : x))));
@@ -152,15 +153,23 @@ export default function ScannerTest() {
     let times: number[] = [];
     let altCode = '';
     let timer: number | undefined;
+    let keys: string[] = [];
+    // Всё, что не стало обычным символом: модификаторы, сочетания, keypress, Unidentified — с позицией в коде
+    const log = (e: KeyboardEvent) => {
+      if (keys.length > 200) return;
+      const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Meta'].filter(Boolean).join('+');
+      const k = e.key.length === 1 ? `0x${e.key.charCodeAt(0).toString(16).padStart(2, '0')}${e.key.charCodeAt(0) >= 32 ? ` «${e.key}»` : ''}` : e.key;
+      keys.push(`поз.${buf.length} ${e.type} key=${k} code=${e.code || '—'} keyCode=${e.keyCode}${(e as any).charCode ? ` charCode=${(e as any).charCode}` : ''}${mods ? ' ' + mods : ''}`);
+    };
 
     const finish = () => {
       window.clearTimeout(timer);
       if (buf.length >= 3) {
         const gaps = times.slice(1).map((t, i) => t - times[i]);
         const avg = gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length : null;
-        addScan(buf, 'HID', avg);
+        addScan(buf, 'HID', avg, keys.length ? keys : undefined);
       }
-      buf = ''; times = []; setLive('');
+      buf = ''; times = []; keys = []; setLive('');
     };
     const push = (ch: string) => {
       buf += ch; times.push(performance.now()); setLive(buf);
@@ -173,6 +182,10 @@ export default function ScannerTest() {
       const t = e.target as HTMLElement;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
       if (e.key === 'Enter' || e.key === 'Tab') { if (buf) { e.preventDefault(); finish(); } return; }
+      const plain = !e.ctrlKey && !e.altKey && !e.metaKey && charFromEvent(e);
+      if (!plain || plain === GS) log(e);
+      // GS как управляющий символ напрямую (keyCode 29 / key = \x1d)
+      if (e.key === GS || (e.key === 'Unidentified' && e.keyCode === 29)) { e.preventDefault(); push(GS); return; }
       // GS: Ctrl+] (стандарт HID) или Ctrl+5 / Ctrl+Shift+] у некоторых раскладок
       if (e.ctrlKey && (e.code === 'BracketRight' || e.key === ']')) { e.preventDefault(); push(GS); return; }
       // Alt + цифры на NumPad (Alt+0029)
@@ -183,7 +196,16 @@ export default function ScannerTest() {
       e.preventDefault();
       push(ch);
     };
+    // keypress приходит только для того, что не перехвачено в keydown — например, символ из Alt+0029 в Windows
+    const onPress = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      log(e);
+      const cc = (e as any).charCode || (e.key.length === 1 ? e.key.charCodeAt(0) : 0);
+      if (cc === 29) { e.preventDefault(); altCode = ''; push(GS); }
+    };
     const onUp = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.altKey || e.key === 'Control' || e.key === 'Alt') log(e);
       if ((e.key === 'Alt' || e.code.startsWith('Alt')) && altCode) {
         const n = parseInt(altCode, 10);
         altCode = '';
@@ -192,7 +214,11 @@ export default function ScannerTest() {
     };
     window.addEventListener('keydown', onDown, true);
     window.addEventListener('keyup', onUp, true);
-    return () => { window.removeEventListener('keydown', onDown, true); window.removeEventListener('keyup', onUp, true); window.clearTimeout(timer); };
+    window.addEventListener('keypress', onPress, true);
+    return () => {
+      window.removeEventListener('keydown', onDown, true); window.removeEventListener('keyup', onUp, true);
+      window.removeEventListener('keypress', onPress, true); window.clearTimeout(timer);
+    };
   }, [listening]);
 
   // COM-порт через Web Serial
@@ -346,6 +372,15 @@ function ScanCard({ scan, big }: { scan: Scan; big?: boolean }) {
         <ul className="text-sm grid sm:grid-cols-2 gap-x-6 gap-y-1">
           {checks.map((c, i) => <li key={i} className={c.ok ? 'text-emerald-700' : 'text-rose-700'}>{c.ok ? '✓' : '✗'} {c.text}</li>)}
         </ul>
+      )}
+
+      {big && scan.source === 'HID' && (
+        <details className="text-xs" open={!scan.raw.includes(GS) && d.kind === 'cz'}>
+          <summary className="cursor-pointer text-slate-500">Служебные клавиши во время скана ({scan.keys?.length ?? 0}) — чем сканер передаёт GS</summary>
+          {scan.keys?.length
+            ? <pre className="mt-1 p-2 bg-slate-50 rounded font-mono whitespace-pre-wrap">{scan.keys.join('\n')}</pre>
+            : <div className="mt-1 text-slate-500">Ни одной служебной клавиши — сканер не прислал ничего на месте GS. Нужно включить передачу GS в настройках сканера.</div>}
+        </details>
       )}
 
       <div className="text-sm">
