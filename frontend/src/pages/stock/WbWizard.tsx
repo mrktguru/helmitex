@@ -4,6 +4,7 @@ import clsx from 'clsx';
 import { api, downloadFile, uploadForm } from '../../api/client';
 import { btnPrimary, btnSecondary, fmtDate, fmtQty, inputCls } from './common';
 import { PageHeader } from './StockLayout';
+import { normalizeGs, scanKeyDown, useScanner } from '../../lib/scanner';
 
 const STEPS = ['Задания', 'Поставка', 'Честный знак', 'Грузоместа', 'Печать', 'Передать в доставку'];
 
@@ -373,8 +374,8 @@ function StepCz({ data, reload, done, assigned, total, accepted, wbTotal }: { da
     setBusy('');
   }
 
-  async function doScan() {
-    const code = scan.trim();
+  async function doScan(fromScanner?: string) {
+    const code = normalizeGs(fromScanner ?? scan).trim();
     if (!code) return;
     setScan('');
     try {
@@ -383,6 +384,9 @@ function StepCz({ data, reload, done, assigned, total, accepted, wbTotal }: { da
       reload();
     } catch (e: any) { setScanMsg({ ok: false, text: e.message }); }
   }
+
+  // Скан, когда курсор не в поле: код всё равно уходит в привязку
+  useScanner((code) => doScan(code), !done);
 
   async function send() {
     setBusy('send'); setNotes([]);
@@ -439,7 +443,7 @@ function StepCz({ data, reload, done, assigned, total, accepted, wbTotal }: { da
           <>
             <label className="block text-sm text-slate-600 mb-1">Сканер: DataMatrix с банки — код встанет в следующее задание этого товара</label>
             <input className="w-full border-2 border-brand-500 rounded-lg px-4 py-3 font-mono text-sm mb-1 focus:outline-none" placeholder="Отсканируйте код ЧЗ…" value={scan}
-              onChange={(e) => setScan(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && doScan()} />
+              onChange={(e) => setScan(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') doScan(); else scanKeyDown(e, setScan); }} />
             {scanMsg && <p className={clsx('text-sm mb-2', scanMsg.ok ? 'text-green-700' : 'text-red-600')}>{scanMsg.text}</p>}
             <div className="flex flex-wrap gap-2 my-4">
               <button className={btnPrimary} disabled={!!busy || assigned >= total} onClick={() => assign('fresh')}>{busy === 'fresh' ? 'Назначение…' : `Напечатать новые ЧЗ (${total - assigned})`}</button>

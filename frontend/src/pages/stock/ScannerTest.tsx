@@ -2,14 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { PageHeader, Section } from './StockLayout';
 import { api } from '../../api/client';
+import { GS, charFromEvent } from '../../lib/scanner';
 
 // Тестовая вкладка сканера Mindeo (2D, база-подставка 433 МГц).
 // Режим «клавиатура» (USB HID, по умолчанию): сканер «печатает» код и жмёт Enter.
 // Символы собираются по физической клавише (e.code), а не по e.key — поэтому русская раскладка не портит код.
-// Разделитель GS (0x1D) сканер в HID шлёт как Ctrl+] или Alt+0029 — ловим оба.
+// Разделитель GS (0x1D): наш Mindeo в HID шлёт клавишей F12, другие сканеры — Ctrl+] или Alt+0029 — ловим все.
 // Режим «COM-порт» (USB CDC / виртуальный COM): читаем байты через Web Serial — GS приходит как есть.
-
-const GS = '\x1d';
 
 interface Scan {
   id: number;
@@ -23,29 +22,6 @@ interface Scan {
 }
 
 // ---------- разбор ----------
-
-const SHIFT_DIGITS: Record<string, string> = { '1': '!', '2': '@', '3': '#', '4': '$', '5': '%', '6': '^', '7': '&', '8': '*', '9': '(', '0': ')' };
-const PUNCT: Record<string, [string, string]> = {
-  Minus: ['-', '_'], Equal: ['=', '+'], BracketLeft: ['[', '{'], BracketRight: [']', '}'], Backslash: ['\\', '|'],
-  Semicolon: [';', ':'], Quote: ["'", '"'], Comma: [',', '<'], Period: ['.', '>'], Slash: ['/', '?'], Backquote: ['`', '~'],
-  Space: [' ', ' '], IntlBackslash: ['\\', '|'],
-};
-
-// Символ по физической клавише (US-раскладка) — не зависит от того, какая раскладка включена в системе
-function charFromEvent(e: KeyboardEvent): string | null {
-  const c = e.code;
-  if (e.key && e.key.length === 1 && e.key.charCodeAt(0) < 128 && e.key.charCodeAt(0) >= 32) return e.key;
-  if (e.key && e.key.length === 1 && e.key.charCodeAt(0) === 29) return GS;
-  const caps = e.getModifierState?.('CapsLock');
-  if (/^Key[A-Z]$/.test(c)) {
-    const ch = c.slice(3);
-    return (e.shiftKey !== !!caps) ? ch : ch.toLowerCase();
-  }
-  if (/^Digit\d$/.test(c)) return e.shiftKey ? SHIFT_DIGITS[c[5]] : c[5];
-  if (/^Numpad\d$/.test(c)) return c[6];
-  if (PUNCT[c]) return PUNCT[c][e.shiftKey ? 1 : 0];
-  return null;
-}
 
 function gtinValid(g: string) {
   const d = g.split('').map(Number);
@@ -467,7 +443,7 @@ function Setup({ hasSerial }: { hasSerial: boolean }) {
           <li><b>Проверка</b> — откройте эту вкладку, курсор не в поле ввода, отсканируйте «DataMatrix ЧЗ (тест)» ниже. Должен появиться код и галочка «Разделители GS на месте».</li>
           <li><b>Если GS нет</b> (✗ «Нет разделителя GS») — Честный знак такой код не примет. Наш Mindeo в режиме клавиатуры шлёт GS клавишей F12 — эта вкладка её понимает. Если сканер настроен иначе — откройте «Служебные клавиши во время скана» и посмотрите, что пришло на месте GS. Либо переведите сканер в режим USB COM (CDC) и подключитесь кнопкой «Подключить COM-порт» — там GS приходит без изменений.</li>
           <li><b>Суффикс</b> — после кода сканер должен посылать Enter (обычно включён). Без него вкладка тоже поймёт конец кода по паузе.</li>
-          <li><b>Раскладка</b> — русская раскладка на этой вкладке не мешает: символы берутся по клавишам. В обычных полях портала до доработки лучше держать английскую.</li>
+          <li><b>Раскладка</b> — русская раскладка не мешает ни здесь, ни в полях сканирования портала (сборка WB FBS, коды квантов): символы берутся по клавишам, F12 сканера превращается в GS.</li>
         </ol>
         {!hasSerial && <p className="text-slate-500">Подключение по COM-порту работает в Chrome и Edge (Web Serial). В этом браузере оно недоступно.</p>}
       </div>

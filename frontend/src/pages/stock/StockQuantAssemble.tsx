@@ -3,11 +3,12 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import clsx from 'clsx';
 import { api } from '../../api/client';
 import { STATE_LABEL, btnPrimary, fmtDate, fmtQty, inputCls } from './common';
+import { normalizeGs, scanKeyDown } from '../../lib/scanner';
 
 // Разбор кодов из текста: по одному в строке; пустые строки — разделители квантов (необязательно)
 function parseCodes(text: string, perQuant: number): { quants: string[][]; total: number } {
   const all = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
-    .map((l) => l.replace(/\\u001[dD]|<GS>|\{GS\}|␝/g, '\x1d'));
+    .map(normalizeGs);
   const quants: string[][] = [];
   for (let i = 0; i < all.length; i += perQuant) quants.push(all.slice(i, i + perQuant));
   return { quants, total: all.length };
@@ -160,7 +161,7 @@ export default function StockQuantAssemble() {
         <div className="bg-white rounded-xl border p-4 space-y-2">
           <label className="flex flex-col gap-1 text-xs text-slate-500">
             Коды ЧЗ — по одному в строке, подряд по квантам ({n} кодов = 1 квант). Можно вставить из сканера или CSV-столбца.
-            <textarea value={codesText} onChange={(e) => setCodesText(e.target.value)} rows={10} className={inputCls + ' font-mono text-xs'} />
+            <textarea value={codesText} onChange={(e) => setCodesText(e.target.value)} onKeyDown={(e) => scanKeyDown(e, setCodesText)} rows={10} className={inputCls + ' font-mono text-xs'} />
           </label>
           <p className={clsx('text-sm', parsed.total % n !== 0 ? 'text-red-600' : 'text-slate-600')}>
             Кодов: {parsed.total} → квантов: {Math.floor(parsed.total / n)}{parsed.total % n !== 0 && `, лишних ${parsed.total % n}`}
